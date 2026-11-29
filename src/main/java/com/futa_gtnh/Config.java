@@ -488,6 +488,9 @@ public class Config {
     /** 虚拟矿机的开采区域采完后是否原地重置矿脉（false 时采完即停，等待手动重置）。 */
     public static boolean spaceCenterAutoResetVein = true;
 
+    /** 深空采矿指挥中心内部可存储的采矿机/钻机总上限。 */
+    public static int spaceCenterMaxMachines = 256;
+
     // ------------------------------------------------------------------
     // 界面（客户端行为）
     // ------------------------------------------------------------------
@@ -1255,7 +1258,15 @@ public class Config {
             "spaceCenterAutoResetVein",
             Configuration.CATEGORY_GENERAL,
             spaceCenterAutoResetVein,
-            "虚拟矿机把开采区域（按等级 6x6~18x18 区块）采完后是否原地重置矿脉（换随机纪元重新生成，等同无限矿）。关闭后采完即停，可在 GUI 手动重置。");
+            "虚拟矿机把开采区域（按等级 6x6~18x18 区块）采完后是否自动推进到下一扇区继续开采。关闭后采完即停，可在 GUI 手动换区。");
+
+        spaceCenterMaxMachines = configuration.getInt(
+            "spaceCenterMaxMachines",
+            Configuration.CATEGORY_GENERAL,
+            spaceCenterMaxMachines,
+            8,
+            4096,
+            "深空采矿指挥中心内部仓库可存储的实体采矿机/钻机总台数上限。");
 
         tinkersAutoFill = configuration.getBoolean(
             "tinkersAutoFill",

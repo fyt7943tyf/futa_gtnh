@@ -6,18 +6,15 @@ import gregtech.api.objects.XSTR;
 import gregtech.common.UndergroundOil;
 
 /**
- * 虚拟油田：离线复现 GT 的地下流体生成（端口自 {@code UndergroundOil.getPristineAmount}，
- * RNG 次序完全一致），再按 {@code MTEOilDrillBase.pumpOil} 的只读（simulate）口径算
- * 「上界产量」。
+ * 虚拟油田：复现 GT 地下流体的上界产量口径，并提供单区块探测给 {@code /futaspacer probe}。
  *
  * <p>
- * 真实公式：
+ * 对齐 {@link UndergroundOil#undergroundOil}：
  * <ul>
- * <li>8×8 区块共享一个油藏：{@code XSTR(seed + dim*2 + (cx>>3) + 8267*(cz>>3))}；</li>
- * <li>流体按该维度权重抽取，再 {@code GTUOFluid.getRandomAmount}（五次幂分布）得基准量；</li>
- * <li>逐区块丢 {@code ((cx&7)<<3 | cz&7)} 次 {@code next(24)} 后
- * {@code amount = base*(0.75 + nextFloat()/2)}（±25% 抖动）；</li>
- * <li>每周期每区块上界产量 = {@code floor(amount * speed / 5000)}（speed=0.5 默认档）。</li>
+ * <li>油田配置里 {@code MaxAmount} 代表该油田的最大理论存量（以 {@link #DIVIDER} 5000 为分母，
+ * 实际存储量 = {@code MaxAmount × 5000}，参见 {@link GTUOFluid#getRandomAmount}）；</li>
+ * <li>默认无超频抽取速度 {@code speed = 0.5F}（参见 {@code MTEOilDrillBase.computeSpeed}）；</li>
+ * <li>因此单区块每 8t 周期的理论最大上界产量 = {@code floor(MaxAmount * 0.5)} mB。</li>
  * </ul>
  */
 public final class VirtualOilField {
@@ -31,12 +28,15 @@ public final class VirtualOilField {
     private VirtualOilField() {}
 
     /**
-     * 计算一个区块的原始油田数据（不衰减）。
-     *
-     * @param dimId         数字维度 id
-     * @param worldSeed     该维度世界 seed
-     * @param chunkX/chunkZ 目标区块
-     * @return 该区块实际会生成的流体与数量；该区块没油或维度无油田配置时 null
+     * 某颗星球上某油田流体的单区块理论最大上界产量（mB / 8t 周期，不衰减）。
+     */
+    public static int upperBoundPerChunkPerCycle(GTUOFluid fluid) {
+        if (fluid == null || fluid.MaxAmount <= 0) return 0;
+        return (int) Math.floor(fluid.MaxAmount * (double) DEFAULT_SPEED);
+    }
+
+    /**
+     * 计算指定单个区块的原始随机油田数据（供 {@code /futaspacer probe} 与实地对照使用）。
      */
     public static PristineField pristine(int dimId, long worldSeed, int chunkX, int chunkZ) {
         gregtech.api.objects.GTUODimension dimension = GTMod.proxy.mUndergroundOil.GetDimension(dimId);
@@ -52,11 +52,10 @@ public final class VirtualOilField {
         return new PristineField(fluid, amount);
     }
 
-    /** 一个区块的原始（未开采）油田。 */
+    /** 一个区块的原始（未开采）油田（probe 调试用）。 */
     public static final class PristineField {
 
         public final GTUOFluid fluid;
-        /** 基准存量（桶口径，与 GT 内部一致）。 */
         public final int amount;
 
         PristineField(GTUOFluid fluid, int amount) {
@@ -64,7 +63,6 @@ public final class VirtualOilField {
             this.amount = amount;
         }
 
-        /** 只读（simulate）口径的每周期上界产量。 */
         public int upperBoundPerCycle() {
             return (int) Math.floor(amount * (double) DEFAULT_SPEED / DIVIDER);
         }

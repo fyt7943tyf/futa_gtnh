@@ -156,29 +156,6 @@ public abstract class SpaceCenterMachine {
         return type == Type.MINER ? new SpaceCenterMiner(tier, planet) : new SpaceCenterDriller(tier, planet);
     }
 
-    /**
-     * 多方块的层数判定（纯逻辑，回归检查直接调）：结构 = 底座（1 层）+ 若干中间层 + 顶盖（1 层）。
-     *
-     * <p>
-     * 顶盖出现在底座上方第 n 格时，总层数恰好是 n+1，<b>不能再自增</b>——否则 2 层结构会被
-     * 当成 3 层（机位 16 而不是 8）。到层数上限时也不能直接结束：必须把顶盖验到位，
-     * 否则「底座 + 7 层中间层、顶盖缺失或被换成别的东西」的残缺结构会被当成满层成型。
-     *
-     * @param topAt   底座上方第 n 格（n ≥ 1）是不是顶盖
-     * @param layerAt 第 n 格是不是中间层
-     * @return 总层数；结构不成立返回 -1
-     */
-    public static int resolveHeight(int minHeight, int maxHeight, java.util.function.IntPredicate topAt,
-        java.util.function.IntPredicate layerAt) {
-        int height = minHeight;
-        while (true) {
-            if (topAt.test(height - 1)) return height;
-            // 没到上限时这一格还有可能是中间层；到上限了顶盖就是硬性要求
-            if (height >= maxHeight || !layerAt.test(height - 1)) return -1;
-            height++;
-        }
-    }
-
     /** 不借 GTUtility 的钳制：状态机要能在不加载 GT 的纯 JVM 里跑回归检查。 */
     static int clamp(int value, int min, int max) {
         return Math.max(min, Math.min(max, value));

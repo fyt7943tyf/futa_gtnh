@@ -6,6 +6,7 @@ import java.util.Map;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldSavedData;
+import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.event.world.WorldEvent;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -15,10 +16,10 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
  * {@link WorldSavedData}（{@code mapStorage}，随存档走、跨重启有效）。
  *
  * <p>
- * GT 的矿脉/油田生成完全由 {@code worldSeed + 维度 id + 区块坐标} 决定，
- * 所以拿到 seed 就能离线复现该星球任意区块的矿脉（{@link VirtualVeinSim}）。
- * 星球维度只有在有人去过至少一次后才会加载 —— 「先去开拓、再远程开采」，
- * 与指挥中心「塞入当地可达等级的火箭」的玩法一致。
+ * 1.7.10 + Galacticraft 的外星维度（{@code WorldProviderSpace}）默认继承主世界的世界种子；
+ * 因此若某星球尚未被实际加载过，{@link #seedOf(int)} 会回落到主世界种子，让虚拟矿机/钻机无需
+ * 「先亲自飞过去一趟」就能离线复现该星球的真实矿脉与油田分布；若某维度实际加载过且有独立种子，
+ * 则以捕获到的实际种子为准。
  */
 public final class PlanetSeeds extends WorldSavedData {
 
@@ -27,7 +28,7 @@ public final class PlanetSeeds extends WorldSavedData {
     /** 维度 id -> 世界 seed。 */
     private final Map<Integer, Long> seeds = new HashMap<>();
 
-    /** 内存镜像（两个世界切换间快速可用）。 */
+    /** 内存镜像（快速查询）。 */
     private static volatile Map<Integer, Long> cache = new HashMap<>();
 
     public PlanetSeeds(String name) {
@@ -54,16 +55,10 @@ public final class PlanetSeeds extends WorldSavedData {
         int dimId = world.provider.dimensionId;
         long seed = world.getSeed();
         if (cache.containsKey(dimId) && cache.get(dimId) == seed) return;
-        // 主世界上的 mapStorage 才是随存档保存的那份；其他维度挂着同一个 mapStorage（单机/常规服务器皆然）
-        World storageWorld = world.provider.dimensionId == 0 ? world : null;
+        World storageWorld = world.provider.dimensionId == 0 ? world : DimensionManager.getWorld(0);
         if (storageWorld == null) {
-            net.minecraft.world.World overworld = net.minecraftforge.common.DimensionManager.getWorld(0);
-            if (overworld == null) {
-                // 服务器关机竞态：只更新内存
-                cache.put(dimId, seed);
-                return;
-            }
-            storageWorld = overworld;
+            cache.put(dimId, seed);
+            return;
         }
         PlanetSeeds data = (PlanetSeeds) storageWorld.mapStorage.loadData(PlanetSeeds.class, DATA_NAME);
         if (data == null) {
@@ -75,15 +70,24 @@ public final class PlanetSeeds extends WorldSavedData {
         cache = new HashMap<>(data.seeds);
     }
 
-    /** @return 该维度的世界 seed；尚未勘查（维度从未加载）时 null。 */
+    /**
+     * @return 该维度的世界 seed；未加载过时回落到主世界种子（若主世界也未就绪则返回 null）。
+     */
     public static Long seedOf(int dimensionId) {
         Long seed = cache.get(dimensionId);
         if (seed != null) return seed;
-        // 兜底：维度此刻恰好加载着（例如刚有人去过）
-        World world = net.minecraftforge.common.DimensionManager.getWorld(dimensionId);
+        World world = DimensionManager.getWorld(dimensionId);
         if (world != null && !world.isRemote) {
             capture(world);
             return cache.get(dimensionId);
+        }
+        // Galacticraft 外星维度默认共享主世界种子；仅返回而不写入 cache，以便后续实际加载时仍能捕获覆盖值
+        Long overworldSeed = cache.get(0);
+        if (overworldSeed != null) return overworldSeed;
+        World overworld = DimensionManager.getWorld(0);
+        if (overworld != null && !overworld.isRemote) {
+            capture(overworld);
+            return overworld.getSeed();
         }
         return null;
     }

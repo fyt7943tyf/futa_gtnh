@@ -5,48 +5,48 @@ import java.util.ArrayDeque;
 import net.minecraft.nbt.NBTTagCompound;
 
 /**
- * 虚拟采矿场：模拟一台对应等级的 GT 采矿场（Ore Drilling Plant）在目标星球上开采。
+ * 虚拟采矿场：模拟一台对应等级的 GT 采矿场（Ore Drilling Plant）在目标星球开采。
  *
  * <p>
- * 行为（对齐 {@code MTEOreDrillingPlantBase} 的 DOWNWARD→AT_BOTTOM 状态机）：
+ * 行为（对齐 GT 原版矿机逻辑，并修复了旧版每区块重复下潜的缺陷）：
  * <ol>
- * <li>下潜阶段：每周期消耗 1 根采矿管道，深度取当前区块确定性矿脉的 veinMinY；</li>
- * <li>开采阶段：每周期耗 2000mB 钻井液、挖掉当前区块模拟队列里的 1 个矿石方块，
- * 产物 = 该矿石打粉机产出的粉碎矿 ×(1~4)；</li>
- * <li>区块队列空 → 行优先推进到开采区域的下一个区块（跳到新区块重新下潜）；</li>
- * <li>整个 (2R)×(2R) 区域采完 → {@code era+1} 原地重置（AutoResetVein），
- * 或停在「区域采完」等玩家手动重置。</li>
+ * <li><b>一次性初始下潜</b>：新部署的矿机下潜 {@link #DEFAULT_DESCEND_DEPTH}（64）格，
+ * 每周期消耗 1 根采矿管道；到达底部后不再重复下潜、不再消耗管道；</li>
+ * <li><b>向外螺旋分扇区开采</b>：每台矿机独占一个不重叠的 18×18 扇区（{@link #sector}），
+ * 从坐标 {@code (0,0)} 开始按螺旋序向外拓展，使用真实 GT 区块坐标（{@code era = 0}）离线模拟；</li>
+ * <li><b>开采阶段</b>：每周期耗 2000mB 钻井液、挖掉当前区块队列里的 1 个矿石方块，
+ * 产物经打粉机配方产出粉碎矿 ×(1~4)；</li>
+ * <li>整个 {@code (2R)×(2R)} 区域采完 → 若 {@code autoResetVein=true} 则向宿主申请下一个
+ * 尚未被占用的外围扇区继续开采（不再重复下潜），否则停在「区域采完」等手动重置。</li>
  * </ol>
- *
- * <p>
- * <b>队列不持久化。</b>矿石由「星球 seed + era + 区块坐标」确定性决定，所以存档只记
- * 「当前区块还剩几个没挖」（{@code queued}），读档后把整块重新模拟出来、再从队头跳掉
- * 已经挖掉的那一截。为此宿主交进来的 {@link OreChunk#entries} 必须每次都是同一个顺序，
- * 跳过的数量必须是「总数 − 剩余」——方向反了就等于每次读档都把挖过的矿再发一遍。
  */
 public class SpaceCenterMiner extends SpaceCenterMachine {
 
-    /** 下潜深度下限：没有矿脉碰到的区块同样要把管道下到地下（真实采矿场是下到基岩）。 */
-    private static final int MIN_DESCEND = 16;
-    /** 下潜深度上限。 */
-    private static final int MAX_DESCEND = 128;
+    /** 扇区步长（区块）：对齐 4 级采矿场最大边长 18×18，保证不同扇区互不重叠。 */
+    public static final int SECTOR_STRIDE = 18;
+    /** 初始部署下潜深度（管道消耗量）。 */
+    public static final int DEFAULT_DESCEND_DEPTH = 64;
 
-    /** 随机纪元（0 = 复现真实矿脉；采完 +1 重置）。 */
-    public int era;
+    /** 当前正在开采的 18×18 扇区编号（0 = 原点扇区，1,2,3... 向外螺旋递增）。 */
+    public int sector;
     /** 开采区域内当前区块的线性下标（行优先）。 */
     public int chunkIndex;
-    /** 剩余下潜方块数（= 剩余管道消耗）。 */
-    public int descendRemaining;
+    /** 剩余下潜方块数（= 剩余管道消耗；0 = 已到底，之后切区块不再下潜）。 */
+    public int descendRemaining = DEFAULT_DESCEND_DEPTH;
     /** 当前区块待挖队列（进区块时按确定性模拟构建）。 */
     private final ArrayDeque<OreChunk.Entry> queue = new ArrayDeque<>();
-    /** 当前区块的队列是否已建好：新建 / 读档 / 纪元重置后为 false，首次推进时重建。 */
+    /** 当前区块的队列是否已建好：新建 / 读档 / 换扇区后为 false，首次推进时重建。 */
     private boolean queueBuilt;
     /** 读档恢复：重启前当前区块还剩多少方块没挖；-1 = 不需要恢复。 */
     private int resumeRemaining = -1;
 
     public SpaceCenterMiner(int tier, String planet) {
+        this(tier, planet, 0);
+    }
+
+    public SpaceCenterMiner(int tier, String planet, int sector) {
         super(tier, planet);
-        // 此刻没有宿主可查星球种子：下潜深度与队列都留到首次 advance 时定
+        this.sector = Math.max(0, sector);
     }
 
     @Override
@@ -69,20 +69,46 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
         return minerAreaSide(tier);
     }
 
-    /** 当前区块坐标（行优先遍历，中心在原点附近）。 */
+    /**
+     * 整数螺旋映射：0 → (0,0)，1 → (1,0)，2 → (1,1)，3 → (0,1)，4 → (-1,1) …
+     */
+    public static int[] sectorCoords(int sector) {
+        if (sector <= 0) return new int[] { 0, 0 };
+        int x = 0;
+        int z = 0;
+        int dx = 1;
+        int dz = 0;
+        int segmentLength = 1;
+        int segmentPassed = 0;
+        for (int i = 0; i < sector; i++) {
+            x += dx;
+            z += dz;
+            segmentPassed++;
+            if (segmentPassed == segmentLength) {
+                segmentPassed = 0;
+                int tmp = dx;
+                dx = -dz;
+                dz = tmp;
+                if (dz == 0) segmentLength++;
+            }
+        }
+        return new int[] { x, z };
+    }
+
+    /** 当前区块坐标（在当前扇区内行优先遍历，0 号扇区中心落在原点附近）。 */
     public int[] currentChunk() {
+        int[] s = sectorCoords(sector);
         int side = areaSide();
         int radius = MINER_RADIUS_CHUNKS[tier - 1];
         int idx = Math.min(Math.max(0, chunkIndex), side * side - 1);
-        return new int[] { idx % side - radius + 1, idx / side - radius + 1 };
+        return new int[] { s[0] * SECTOR_STRIDE + (idx % side - radius + 1),
+            s[1] * SECTOR_STRIDE + (idx / side - radius + 1) };
     }
 
     @Override
     public void advance(int ticks, MachineHost host) {
-        if (!queueBuilt) {
-            // 读档恢复时下潜进度以存档为准，只重建队列；其余情况（新建 / 换纪元）连深度一起定
-            boolean keepDepth = resumeRemaining >= 0;
-            if (!buildChunk(host, !keepDepth)) {
+        if (descendRemaining <= 0 && !queueBuilt) {
+            if (!buildChunk(host)) {
                 pauseReason = PAUSE_UNKNOWN_PLANET;
                 return;
             }
@@ -98,14 +124,18 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
 
     private void doCycle(MachineHost host) {
         if (descendRemaining > 0) {
-            // 下潜：1 根管道/周期。队列在进区块时就建好了，下潜到底直接转入开采——
-            // 这里绝不能再调 buildChunk：它会按矿脉深度把 descendRemaining 重新填满，
-            // 机器就永远在「下潜 → 到底 → 又满 → 再下潜」里打转，只烧管道一块矿不出
             if (!host.consumeMiningPipe()) {
                 pauseReason = PAUSE_NO_MINING_PIPE;
                 return;
             }
             descendRemaining--;
+            if (descendRemaining == 0 && !queueBuilt) {
+                if (!buildChunk(host)) pauseReason = PAUSE_UNKNOWN_PLANET;
+            }
+            return;
+        }
+        if (!queueBuilt && !buildChunk(host)) {
+            pauseReason = PAUSE_UNKNOWN_PLANET;
             return;
         }
         OreChunk.Entry ore = queue.poll();
@@ -115,7 +145,6 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
         }
         if (!host.consumeDrillingFluid()) {
             pauseReason = PAUSE_NO_DRILLING_FLUID;
-            // 放回队头：补上钻井液后挖的还是这一块
             queue.addFirst(ore);
             return;
         }
@@ -123,30 +152,20 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
     }
 
     /**
-     * 按确定性模拟（重新）构建当前区块的队列。
-     *
-     * @param setDepth 是否同时按下潜参考深度重设 {@link #descendRemaining}（读档恢复时为 false）
-     * @return 星球未知时 false，此时队列保持「未建」状态
+     * 按确定性模拟（重新）构建当前区块的队列（使用 {@code era = 0} 的真实世界坐标）。
      */
-    private boolean buildChunk(MachineHost host, boolean setDepth) {
+    private boolean buildChunk(MachineHost host) {
         int[] chunk = currentChunk();
-        OreChunk ore = host.simulateChunk(planet, era, chunk[0], chunk[1]);
+        OreChunk ore = host.simulateChunk(planet, 0, chunk[0], chunk[1]);
         if (ore == null) return false;
         queue.clear();
-        // entries 由宿主按材料 id 排好序：读档重建时跳过的才是同一批矿
         for (OreChunk.Entry entry : ore.entries) {
             for (int i = 0; i < entry.count; i++) queue.add(entry);
         }
         if (resumeRemaining >= 0) {
-            // 整块重建的队列里，前「总数 − 剩余」个是重启前已经挖掉的
             int mined = Math.max(0, queue.size() - resumeRemaining);
             for (int i = 0; i < mined; i++) queue.poll();
             resumeRemaining = -1;
-        }
-        if (setDepth) {
-            // 下潜深度 ≈ 矿脉高度（真实机器把管道下到矿层再扫柱）
-            descendRemaining = ore.veinMinY == Integer.MAX_VALUE ? MIN_DESCEND
-                : clamp(ore.veinMinY - 8, MIN_DESCEND, MAX_DESCEND);
         }
         queueBuilt = true;
         return true;
@@ -156,7 +175,8 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
         int total = areaSide() * areaSide();
         if (chunkIndex + 1 >= total) {
             if (host.autoResetVein()) {
-                era++;
+                int allocated = host.allocateNextSector(planet);
+                sector = allocated >= 0 ? allocated : sector + 1;
                 chunkIndex = 0;
             } else {
                 pauseReason = PAUSE_AREA_EXHAUSTED;
@@ -168,15 +188,14 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
         progress = 0;
         resumeRemaining = -1;
         queueBuilt = false;
-        if (!buildChunk(host, true)) pauseReason = PAUSE_UNKNOWN_PLANET;
+        if (!buildChunk(host)) pauseReason = PAUSE_UNKNOWN_PLANET;
     }
 
     /**
-     * 手动「矿脉重置」：era+1 回到区域起点。旧纪元的队列整体作废，
-     * 下次推进时按新纪元重建——否则会先把旧队列挖完、还顺手跳过新纪元的第 0 块。
+     * 手动重置／推进到指定扇区（不重新下潜、不额外消耗采矿管道）。
      */
-    public void resetVein() {
-        era++;
+    public void resetSector(int newSector) {
+        sector = Math.max(0, newSector);
         chunkIndex = 0;
         progress = 0;
         queue.clear();
@@ -192,16 +211,19 @@ public class SpaceCenterMiner extends SpaceCenterMachine {
 
     @Override
     public void save(NBTTagCompound nbt) {
-        nbt.setInteger("era", era);
+        nbt.setInteger("sector", sector);
         nbt.setInteger("chunkIndex", chunkIndex);
         nbt.setInteger("descend", descendRemaining);
-        // -1 = 队列还没建过（从没推进过）：读档后按新区块对待，下潜深度重新算
         nbt.setInteger("queued", queueBuilt ? queue.size() : -1);
     }
 
     @Override
     public void load(NBTTagCompound nbt) {
-        era = Math.max(0, nbt.getInteger("era"));
+        if (nbt.hasKey("sector")) {
+            sector = Math.max(0, nbt.getInteger("sector"));
+        } else {
+            sector = Math.max(0, nbt.getInteger("era"));
+        }
         chunkIndex = clamp(nbt.getInteger("chunkIndex"), 0, areaSide() * areaSide() - 1);
         descendRemaining = Math.max(0, nbt.getInteger("descend"));
         resumeRemaining = Math.max(-1, nbt.getInteger("queued"));

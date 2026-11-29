@@ -142,17 +142,28 @@ public final class CommandFutaSpacer extends CommandBase {
         // --- 油田 ---
         VirtualOilField.PristineField field = VirtualOilField.pristine(info.dimensionId, seed, chunkX, chunkZ);
         if (field == null || field.fluid.getFluid() == null) {
-            sender.addChatMessage(new ChatComponentText("  油田：无"));
+            sender.addChatMessage(new ChatComponentText("  该区块随机油田：无"));
         } else {
             sender.addChatMessage(
                 new ChatComponentText(
                     String.format(
-                        "  油田：%s 存量=%d 上界产量/周期=%d（钻机按 ×%.2f 系数取用）",
+                        "  该区块随机油田：%s 存量=%d 单区块随机上界=%d",
                         field.fluid.getFluid()
                             .getUnlocalizedName(),
                         field.amount,
-                        field.upperBoundPerCycle(),
-                        com.futa_gtnh.Config.spaceCenterOilYieldFactor)));
+                        field.upperBoundPerCycle())));
+        }
+        if (!info.fluids.isEmpty()) {
+            StringBuilder all = new StringBuilder("  星球油田上界(单区块/周期 ×");
+            all.append(String.format("%.2f", com.futa_gtnh.Config.spaceCenterOilYieldFactor))
+                .append(")：");
+            for (gregtech.api.objects.GTUOFluid uo : info.fluids) {
+                all.append(uo.Registry)
+                    .append('=')
+                    .append(VirtualOilField.upperBoundPerChunkPerCycle(uo))
+                    .append(' ');
+            }
+            sender.addChatMessage(new ChatComponentText(all.toString()));
         }
         sender.addChatMessage(new ChatComponentText("  对照方法：到真实星球同区块用探矿仪/VP 查看，或实地挖开核对（同 seed 应一致）。"));
     }

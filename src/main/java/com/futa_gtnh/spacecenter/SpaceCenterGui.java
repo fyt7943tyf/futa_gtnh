@@ -1,117 +1,117 @@
 package com.futa_gtnh.spacecenter;
 
+import static com.gtnewhorizon.gtnhlib.util.numberformatting.NumberFormatUtil.formatNumber;
+
 import java.util.ArrayList;
 import java.util.IllegalFormatException;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.function.Supplier;
 
+import net.minecraft.init.Blocks;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.StatCollector;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidRegistry;
+import net.minecraftforge.fluids.FluidStack;
 
-import com.cleanroommc.modularui.api.drawable.IDrawable;
+import com.cleanroommc.modularui.api.IPanelHandler;
 import com.cleanroommc.modularui.api.drawable.IKey;
 import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.api.widget.Interactable;
+import com.cleanroommc.modularui.drawable.DynamicDrawable;
 import com.cleanroommc.modularui.screen.ModularPanel;
 import com.cleanroommc.modularui.screen.RichTooltip;
 import com.cleanroommc.modularui.utils.Alignment;
+import com.cleanroommc.modularui.utils.Color;
+import com.cleanroommc.modularui.value.ObjectValue;
 import com.cleanroommc.modularui.value.sync.IntSyncValue;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.value.sync.StringSyncValue;
 import com.cleanroommc.modularui.widget.ParentWidget;
+import com.cleanroommc.modularui.widget.Widget;
 import com.cleanroommc.modularui.widgets.ButtonWidget;
+import com.cleanroommc.modularui.widgets.FluidDisplayWidget;
+import com.cleanroommc.modularui.widgets.ItemDisplayWidget;
 import com.cleanroommc.modularui.widgets.ListWidget;
-import com.cleanroommc.modularui.widgets.PagedWidget;
+import com.cleanroommc.modularui.widgets.SlotGroupWidget;
 import com.cleanroommc.modularui.widgets.TextWidget;
 import com.cleanroommc.modularui.widgets.layout.Flow;
+import com.cleanroommc.modularui.widgets.slot.ItemSlot;
+import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 
+import gregtech.api.enums.ItemList;
 import gregtech.api.interfaces.IOreMaterial;
+import gregtech.api.modularui2.GTGuiTextures;
+import gregtech.api.modularui2.GTWidgetThemes;
+import gregtech.api.modularui2.common.CommonButtons;
+import gregtech.api.objects.GTUOFluid;
 import gregtech.common.gui.modularui.multiblock.base.MTEMultiBlockBaseGui;
+import gtneioreplugin.plugin.item.ItemDimensionDisplay;
+import gtneioreplugin.util.DimensionHelper;
 
 /**
- * 深空采矿指挥中心的 MUI2 界面：套 GT 多方块标准框架（终端区 + 控制器槽 + 电源开关），
- * 终端区里放两行状态 + 三个页签 + 三页内容：
+ * 深空采矿指挥中心的 GTNH 原生风格 MUI2 界面（352×250）。
  *
+ * <p>
+ * 布局分区（从上到下，全流式布局不混用绝对坐标）：
  * <ol>
- * <li><b>星球</b>：星球列表（图标+名称+状态），点一行进入配置页；</li>
- * <li><b>配置</b>：选中星球的 8 行计数器（矿机1-4/钻机1-4）+ 右侧矿脉权重分布 + 油田选择；</li>
- * <li><b>运行</b>：输入需求提示、立即输出与矿脉重置按钮、按「星球/类型/等级」聚合的运行摘要。</li>
+ * <li><b>顶部遥测终端</b>（344×24，黑底）：火箭等级、不可超频总功耗、润滑油消耗、在役/空闲机台数与运行状态；</li>
+ * <li><b>中部分栏工作区</b>（344×114）：
+ * <ul>
+ * <li>左栏（126×114）：可滚动星球列表，使用 GT NEI Ore Plugin 原生 {@link ItemDimensionDisplay} 3D 星球图标与本地化名称；</li>
+ * <li>右栏（214×114）：选中星球的矿脉/重置按钮、1-4 级采矿场与流体钻机计数器（含物品图标与部署/空闲数）、目标油田选择器；</li>
+ * </ul>
+ * </li>
+ * <li><b>机器调度与监控栏</b>（344×18）：导入机器、导出空闲、机器仓库子面板、运行监控子面板；</li>
+ * <li><b>底部背包与控制区</b>（344×76）：玩家背包 + 火箭通行证槽 + 电源/结构刷新/消音/维护状态。</li>
  * </ol>
- *
- * <p>
- * <b>两侧各建一棵控件树，MUI2 只按名字同步 sync 值，不同步控件本身。</b>所以这棵树不能依赖
- * 任何两端可能不一样的东西——尤其是客户端本地的星球表（专用服务器的客户端，矿脉/油田配置
- * 未必与服务端一致）。星球页因此是固定 5 行的「行池」，每行有没有星球、显示什么，全部由
- * {@code scPlanets} 同步串决定；客户端从头到尾不调 {@code PlanetRegistry.planets()}。
- *
- * <p>
- * 遵守本仓库 MUI 审计铁律：所有会交互的 sync 值先 {@code syncValue} 注册；服务端 getter
- * 只回原始数据（\u001F/\u001E 分隔的编码串），本地化全部在客户端 {@code IKey.dynamic} 里做。
- * 每次打开 GUI 两侧各建一个实例，选中态在服务端实例里（不持久化）。
  */
 public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
 
-    private static final char F = '\u001F'; // 字段分隔
-    private static final char R = '\u001E'; // 行分隔
+    private static final char F = '\u001F';
+    private static final char R = '\u001E';
 
-    // ---- 几何 ----
-    // 面板宽 235；主列左右各 4 的内边距，终端行再留 4 的左内边距 ⇒ 终端内容区 223 × 120。
-    // 面板高 = 4 + 终端行高 + 间隙行 22 + 背包行 76 + 4 = 234，终端行高取 128。
-    private static final int PAGE_W = 219;
-    private static final int PAGE_H = 82;
-    private static final int ROWS_PER_PAGE = 5;
-    private static final int ROW_H = 14;
-    private static final int COUNTER_ROWS = 8;
-    private static final int COUNTER_Y0 = 10;
-    private static final int COUNTER_PITCH = 8;
-    private static final int MAX_VEIN_LINES = 8;
-    private static final int MAX_SUMMARY_LINES = 6;
-    /** 配置页右侧矿脉列的左缘（左侧留给 8 行计数器）。 */
-    private static final int VEIN_X = 106;
+    private static final int MAX_PLANET_SLOTS = 64;
+    private static final int MAX_MONITOR_ROWS = 48;
+    private static final int DARK_TEXT = 0x404040;
+    private static final String[] ROMAN = { "I", "II", "III", "IV" };
 
-    private static final String[] MACHINE_TYPE_KEYS = { "futa_gtnh.space_center.gui.miner",
-        "futa_gtnh.space_center.gui.driller" };
-
-    /** GUI 选中态：星球在服务端星球表里的下标（服务端实例内，不持久化）。 */
+    /** GUI 选中态：服务端星球表下标（服务端实例内）。 */
     private int selectedPlanet = -1;
-    /** 星球列表当前页（客户端实例内）。 */
-    private int planetPage;
 
     private StringSyncValue planetsValue;
     private StringSyncValue configValue;
+    private StringSyncValue statusValue;
+    private StringSyncValue poolValue;
+    private StringSyncValue machinesValue;
     private IntSyncValue selectedValue;
+    private IntSyncValue fluidValue;
+    private IntSyncValue actionValue;
+    private final IntSyncValue[] counterValues = new IntSyncValue[8];
+
+    private ListWidget<IWidget, ?> planetListWidget;
+    private ListWidget<IWidget, ?> monitorListWidget;
 
     public SpaceCenterGui(MTESpaceMiningCenter mte) {
         super(mte);
     }
 
     // ------------------------------------------------------------------
-    // 尺寸
+    // 面板尺寸与基类开关
     // ------------------------------------------------------------------
 
     @Override
     protected int getBasePanelWidth() {
-        return 235;
-    }
-
-    /** 基类的 190 是跟着默认面板宽 198 走的；只加宽面板不改这里，内容会画到终端外面。 */
-    @Override
-    protected int getTerminalRowWidth() {
-        return getBasePanelWidth() - 8;
-    }
-
-    @Override
-    protected int getTerminalRowHeight() {
-        return 128;
+        return 352;
     }
 
     @Override
     protected int getBasePanelHeight() {
-        return 234;
+        return 250;
     }
 
-    // 批量模式 / 输入分离 / 锁定配方 / 排出多余 这些通用按钮对本机器没有意义：不可超频，
-    // 也没有「单条配方」可锁，留着只会让人以为按了有用。
     @Override
     protected boolean shouldDisplayVoidExcess() {
         return false;
@@ -133,247 +133,653 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
     }
 
     // ------------------------------------------------------------------
-    // 终端区 = 两行状态 + 页签 + 三页内容
+    // Sync 值注册（必须在 build 控件前全部注册完毕）
     // ------------------------------------------------------------------
 
     @Override
-    public ListWidget<IWidget, ?> createTerminalTextWidget(PanelSyncManager syncManager, ModularPanel parent) {
+    protected void registerSyncValues(PanelSyncManager syncManager) {
+        super.registerSyncValues(syncManager);
+
         planetsValue = new StringSyncValue(this::encodePlanets);
         syncManager.syncValue("scPlanets", planetsValue);
+
         configValue = new StringSyncValue(this::encodeConfig);
         syncManager.syncValue("scConfig", configValue);
-        StringSyncValue status = new StringSyncValue(this::encodeStatus);
-        syncManager.syncValue("scStatus", status);
+
+        statusValue = new StringSyncValue(this::encodeStatus);
+        syncManager.syncValue("scStatus", statusValue);
+
+        poolValue = new StringSyncValue(this::encodePool);
+        syncManager.syncValue("scPool", poolValue);
+
+        machinesValue = new StringSyncValue(this::encodeMachines);
+        syncManager.syncValue("scMachines", machinesValue);
+
         selectedValue = new IntSyncValue(
             () -> selectedPlanet,
             idx -> { if (idx >= 0 && idx < planets().size()) selectedPlanet = idx; }).allowC2S();
         syncManager.syncValue("scSelected", selectedValue);
 
-        PagedWidget<?> pages = new PagedWidget<>().size(PAGE_W, PAGE_H);
-        pages.addPage(buildPlanetPage(pages));
-        pages.addPage(buildConfigPage(syncManager));
-        pages.addPage(buildRunPage(syncManager));
-
-        ListWidget<IWidget, ?> list = new ListWidget<>().fullWidth()
-            .crossAxisAlignment(Alignment.CrossAxis.START);
-        // 高度预算 120：9 + (9+2) + (14+2) + 82 = 118
-        list.child(text(() -> formatStatus(0, status.getStringValue()), 0.8f));
-        list.child(text(() -> formatStatus(1, status.getStringValue()), 0.8f).marginBottom(2));
-        list.child(tabRow(pages));
-        list.child(pages);
-        return list;
-    }
-
-    /** 绝对定位的动态文本控件（本地化在 lambda 里、客户端求值）。 */
-    private static TextWidget<?> text(Supplier<String> supplier, float scale, int x, int y) {
-        TextWidget<?> widget = IKey.dynamic(supplier)
-            .asWidget()
-            .scale(scale);
-        widget.pos(x, y);
-        return widget;
-    }
-
-    private static TextWidget<?> text(Supplier<String> supplier, float scale) {
-        return IKey.dynamic(supplier)
-            .asWidget()
-            .scale(scale);
-    }
-
-    private static ButtonWidget<?> button(int width, int height, int x, int y, IDrawable label,
-        com.cleanroommc.modularui.api.widget.IGuiAction.MousePressed onClick) {
-        return new ButtonWidget<>().size(width, height)
-            .pos(x, y)
-            .overlay(label)
-            .onMousePressed(onClick);
-    }
-
-    /**
-     * Flow 行内用的按钮：<b>绝不能带显式 pos</b>。
-     *
-     * <p>
-     * Flow 只对流式子控件做顺序布局；带了 pos 的子控件按绝对定位处理，全部钉死在那个坐标上。
-     * 2.1.0 的三个页签按钮用 {@link #button}（始终 pos(0,0)）放进 {@link Flow#row()}，
-     * 于是「星球 / 配置 / 运行」三个按钮整个叠印在同一处，文字糊成一团——只有页签 1 的底
-     * 露在外面。ParentWidget 页面里的按钮是绝对定位容器，用 {@link #button} 没问题。
-     */
-    private static ButtonWidget<?> flowButton(int width, int height, IDrawable label,
-        com.cleanroommc.modularui.api.widget.IGuiAction.MousePressed onClick) {
-        return new ButtonWidget<>().size(width, height)
-            .overlay(label)
-            .onMousePressed(onClick);
-    }
-
-    private Flow tabRow(PagedWidget<?> pages) {
-        String[] keys = { "futa_gtnh.space_center.gui.tab.planets", "futa_gtnh.space_center.gui.tab.config",
-            "futa_gtnh.space_center.gui.tab.run" };
-        Flow row = Flow.row()
-            .height(14)
-            .marginBottom(2);
-        for (int i = 0; i < keys.length; i++) {
-            int idx = i;
-            // 显示哪一页纯粹是客户端的事，服务端不关心，不需要同步值
-            row.child(flowButton(72, 14, IKey.lang(keys[i]), b -> {
-                pages.setPage(idx);
-                return true;
-            }));
+        for (int i = 0; i < 8; i++) {
+            final int row = i;
+            counterValues[i] = new IntSyncValue(() -> configCountRaw(row), val -> applyCount(row, val)).allowC2S();
+            syncManager.syncValue("scCnt" + i, counterValues[i]);
         }
-        return row;
+
+        fluidValue = new IntSyncValue(this::fluidSelRaw, this::applyFluidSel).allowC2S();
+        syncManager.syncValue("scFluid", fluidValue);
+
+        actionValue = new IntSyncValue(() -> 0, this::doAction).allowC2S();
+        syncManager.syncValue("scAction", actionValue);
+
+        planetsValue.setChangeListener(() -> { if (planetListWidget != null) planetListWidget.scheduleResize(); });
+        machinesValue.setChangeListener(() -> { if (monitorListWidget != null) monitorListWidget.scheduleResize(); });
+    }
+
+    @Override
+    protected void initPanelMap(ModularPanel parent, PanelSyncManager syncManager) {
+        panelMap.put(
+            "warehouse",
+            syncManager.syncedPanel("scWarehousePanel", true, (pSync, handler) -> buildWarehousePanel(parent)));
+        panelMap.put(
+            "monitor",
+            syncManager.syncedPanel("scMonitorPanel", true, (pSync, handler) -> buildMonitorPanel(parent)));
     }
 
     // ------------------------------------------------------------------
-    // 页 0：星球列表（固定 5 行的行池，内容由 scPlanets 决定）
+    // 主界面布局（4 区垂直列）
     // ------------------------------------------------------------------
 
-    private ParentWidget<?> buildPlanetPage(PagedWidget<?> pages) {
-        ParentWidget<?> page = new ParentWidget<>().size(PAGE_W, PAGE_H);
-        for (int r = 0; r < ROWS_PER_PAGE; r++) {
-            final int row = r;
-            int y = r * ROW_H;
-            Supplier<String> name = () -> planetNameAt(absoluteIndex(row));
-            page.child(
-                new PlanetIconWidget().planetName(name)
-                    .size(12, 12)
-                    .pos(1, y + 1));
-            page.child(
-                new PlanetRowWidget(() -> name.get() != null).size(202, 12)
-                    .pos(16, y + 1)
+    @Override
+    public Flow createMainColumn(ModularPanel panel, PanelSyncManager syncManager) {
+        return Flow.column()
+            .padding(4)
+            .childPadding(2)
+            .child(buildHeaderTerminal())
+            .child(buildWorkspaceRow())
+            .child(buildActionBar())
+            .child(buildBottomRow(syncManager));
+    }
+
+    private IWidget buildHeaderTerminal() {
+        return Flow.column()
+            .size(344, 24)
+            .padding(4, 3)
+            .crossAxisAlignment(Alignment.CrossAxis.START)
+            .widgetTheme(GTWidgetThemes.BACKGROUND_TERMINAL)
+            .child(
+                IKey.dynamic(() -> formatHeaderLine(0))
+                    .asWidget()
+                    .scale(0.85f)
+                    .color(Color.WHITE.main)
+                    .fullWidth()
+                    .height(9))
+            .child(
+                IKey.dynamic(() -> formatHeaderLine(1))
+                    .asWidget()
+                    .scale(0.85f)
+                    .color(Color.WHITE.main)
+                    .fullWidth()
+                    .height(9));
+    }
+
+    private Flow buildWorkspaceRow() {
+        return Flow.row()
+            .size(344, 114)
+            .childPadding(4)
+            .child(buildPlanetListPanel())
+            .child(buildConfigPanel());
+    }
+
+    // ------------------------------------------------------------------
+    // 左栏：可滚动星球列表（GT NEI Ore Plugin 星球方块图标）
+    // ------------------------------------------------------------------
+
+    private IWidget buildPlanetListPanel() {
+        planetListWidget = new ListWidget<>().full()
+            .collapseDisabledChild();
+
+        for (int i = 0; i < MAX_PLANET_SLOTS; i++) {
+            final int idx = i;
+            Flow row = Flow.row()
+                .size(112, 18)
+                .childPadding(2)
+                .marginBottom(1)
+                .setEnabledIf(w -> planetField(idx, 0) != null);
+
+            row.child(
+                new ItemDisplayWidget().size(16)
+                    .disableThemeBackground(true)
+                    .disableHoverThemeBackground(true)
+                    .displayAmount(false)
+                    .item(new ObjectValue.Dynamic<>(ItemStack.class, () -> planetStackAt(idx), v -> {})));
+
+            row.child(
+                new ButtonWidget<>().size(94, 18)
+                    .background(
+                        new DynamicDrawable(
+                            () -> selectedValue.getIntValue() == idx ? GTGuiTextures.BUTTON_STANDARD_PRESSED
+                                : GTGuiTextures.BUTTON_STANDARD))
                     .overlay(
-                        IKey.dynamic(
-                            () -> formatPlanetRow(
-                                planetsValue.getStringValue(),
-                                absoluteIndex(row),
-                                absoluteIndex(row) == selectedValue.getIntValue())))
+                        IKey.dynamic(() -> formatPlanetRowLabel(idx))
+                            .alignment(Alignment.CenterLeft)
+                            .scale(0.82f))
+                    .tooltipAutoUpdate(true)
+                    .tooltipBuilder(t -> buildPlanetRowTooltip(t, idx))
                     .onMousePressed(b -> {
-                        int target = absoluteIndex(row);
-                        if (planetNameAt(target) == null) return true;
-                        selectedValue.setIntValue(target);
-                        pages.setPage(1);
+                        if (planetField(idx, 0) == null) return true;
+                        selectedValue.setIntValue(idx);
                         return true;
                     }));
+
+            planetListWidget.child(row);
         }
-        int navY = PAGE_H - 12;
-        page.child(button(14, 12, 0, navY, IKey.str("<"), b -> {
-            planetPage = Math.floorMod(planetPage - 1, planetPageCount());
-            return true;
-        }));
-        page.child(button(14, 12, PAGE_W - 14, navY, IKey.str(">"), b -> {
-            planetPage = Math.floorMod(planetPage + 1, planetPageCount());
-            return true;
-        }));
-        page.child(text(() -> formatPageLabel(planetPage), 0.8f, 18, navY + 2));
-        return page;
-    }
 
-    private int absoluteIndex(int row) {
-        return row + planetPage * ROWS_PER_PAGE;
-    }
-
-    /** 星球总页数（至少 1），从同步串里数出来。 */
-    private int planetPageCount() {
-        String raw = planetsValue == null ? "" : planetsValue.getStringValue();
-        int total = raw.isEmpty() ? 0 : raw.split(String.valueOf(R)).length;
-        return Math.max(1, (total + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE);
+        return new ParentWidget<>().size(126, 114)
+            .padding(3)
+            .background(GTGuiTextures.BACKGROUND_POPUP_STANDARD)
+            .child(planetListWidget);
     }
 
     // ------------------------------------------------------------------
-    // 页 1：选中星球配置
+    // 右栏：选中星球机器部署 + 矿脉分布 + 油田选择
     // ------------------------------------------------------------------
 
-    private ParentWidget<?> buildConfigPage(PanelSyncManager sync) {
-        ParentWidget<?> page = new ParentWidget<>().size(PAGE_W, PAGE_H);
+    private IWidget buildConfigPanel() {
+        ParentWidget<?> container = new ParentWidget<>().size(214, 114)
+            .background(GTGuiTextures.BACKGROUND_POPUP_STANDARD);
 
-        TextWidget<?> header = text(() -> formatSelectedHeader(configValue.getStringValue()), 0.8f, 4, 0);
-        header.tooltipBuilder(t -> buildVeinTooltip(t, configValue.getStringValue()));
-        page.child(header);
-        page.child(text(() -> tr("futa_gtnh.space_center.gui.veins"), 0.8f, VEIN_X, 0));
+        TextWidget<?> emptyPrompt = IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.none_selected"))
+            .asWidget()
+            .color(DARK_TEXT)
+            .scale(0.9f)
+            .center()
+            .setEnabledIf(
+                w -> configValue.getStringValue()
+                    .isEmpty());
 
-        for (int i = 0; i < COUNTER_ROWS; i++) {
-            int row = i;
-            boolean isMiner = i < 4;
-            int tier = (i % 4) + 1;
-            int y = COUNTER_Y0 + i * COUNTER_PITCH;
+        Flow content = Flow.column()
+            .full()
+            .padding(3)
+            .childPadding(2)
+            .setEnabledIf(
+                w -> !configValue.getStringValue()
+                    .isEmpty());
 
-            TextWidget<?> label = text(
-                () -> tr(MACHINE_TYPE_KEYS[isMiner ? 0 : 1]) + " "
-                    + tier
-                    + " ×"
-                    + configCount(configValue.getStringValue(), row),
-                0.8f,
-                4,
-                y);
-            label.tooltipBuilder(t -> buildTierTooltip(t, isMiner, tier));
-            page.child(label);
+        // 1) 标题行：图标 + 星球名(T级) + [矿脉] + [重置]
+        Flow header = Flow.row()
+            .size(208, 18)
+            .childPadding(3);
+        header.child(
+            new ItemDisplayWidget().size(16)
+                .disableThemeBackground(true)
+                .disableHoverThemeBackground(true)
+                .displayAmount(false)
+                .item(new ObjectValue.Dynamic<>(ItemStack.class, this::selectedPlanetStack, v -> {})));
+        header.child(
+            IKey.dynamic(this::formatSelectedTitle)
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.9f)
+                .textAlign(Alignment.CenterLeft)
+                .expanded()
+                .height(16));
+        header.child(
+            new ButtonWidget<>().size(34, 16)
+                .overlay(
+                    IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_veins"))
+                        .scale(0.8f))
+                .tooltipAutoUpdate(true)
+                .tooltipBuilder(t -> buildVeinTooltip(t, configValue.getStringValue())));
+        header.child(
+            new ButtonWidget<>().size(34, 16)
+                .overlay(
+                    IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_reset"))
+                        .scale(0.8f))
+                .tooltipAutoUpdate(true)
+                .tooltipBuilder(t -> buildResetTooltip(t))
+                .onMousePressed(b -> {
+                    actionValue.setIntValue(2);
+                    return true;
+                }));
+        content.child(header);
 
-            IntSyncValue counter = new IntSyncValue(() -> configCountRaw(row), value -> applyCount(row, value))
-                .allowC2S();
-            sync.syncValue("scCnt" + row, counter);
-            page.child(button(12, 8, 72, y, IKey.str("-"), b -> {
-                counter.setIntValue(Math.max(0, configCountRaw(row) - 1));
-                return true;
-            }));
-            page.child(button(12, 8, 86, y, IKey.str("+"), b -> {
-                counter.setIntValue(configCountRaw(row) + 1);
-                return true;
-            }));
+        // 2) 中央机器配置网格：左列采矿场 1-4，右列流体钻机 1-4
+        Flow grid = Flow.row()
+            .size(208, 68)
+            .childPadding(4)
+            .child(buildMachineColumn(true))
+            .child(buildMachineColumn(false));
+        content.child(grid);
+
+        // 3) 底部目标油田选择器
+        Flow fluidRow = Flow.row()
+            .size(208, 18)
+            .childPadding(2);
+        fluidRow.child(
+            IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.field"))
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.82f)
+                .size(24, 14)
+                .textAlign(Alignment.CenterLeft));
+        fluidRow.child(
+            new ButtonWidget<>().size(14, 14)
+                .overlay(
+                    IKey.str("<")
+                        .scale(0.85f))
+                .onMousePressed(b -> {
+                    fluidValue.setIntValue(Math.max(0, fluidSelRaw() - 1));
+                    return true;
+                }));
+        fluidRow.child(
+            new FluidDisplayWidget().size(14)
+                .disableThemeBackground(true)
+                .disableHoverThemeBackground(true)
+                .displayAmount(false)
+                .value(new ObjectValue.Dynamic<>(FluidStack.class, this::selectedFluidStack, v -> {}))
+                .tooltipAutoUpdate(true)
+                .tooltipBuilder(this::buildOilFieldTooltip));
+        fluidRow.child(
+            IKey.dynamic(this::formatSelectedFluidLabel)
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.82f)
+                .textAlign(Alignment.CenterLeft)
+                .expanded()
+                .height(14)
+                .tooltipAutoUpdate(true)
+                .tooltipBuilder(this::buildOilFieldTooltip));
+        fluidRow.child(
+            new ButtonWidget<>().size(14, 14)
+                .overlay(
+                    IKey.str(">")
+                        .scale(0.85f))
+                .onMousePressed(b -> {
+                    fluidValue.setIntValue(fluidSelRaw() + 1);
+                    return true;
+                }));
+        content.child(fluidRow);
+
+        container.child(emptyPrompt)
+            .child(content);
+        return container;
+    }
+
+    private Flow buildMachineColumn(boolean isMiner) {
+        Flow col = Flow.column()
+            .size(102, 68)
+            .childPadding(1)
+            .crossAxisAlignment(Alignment.CrossAxis.START);
+
+        col.child(
+            IKey.dynamic(
+                () -> tr(isMiner ? "futa_gtnh.space_center.gui.col_miners" : "futa_gtnh.space_center.gui.col_drillers"))
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.78f)
+                .size(102, 9));
+
+        for (int t = 0; t < 4; t++) {
+            final int tier = t + 1;
+            final int rowIdx = (isMiner ? 0 : 4) + t;
+            final ItemList template = isMiner ? MTESpaceMiningCenter.MINER_ITEMS[t]
+                : MTESpaceMiningCenter.DRILLER_ITEMS[t];
+
+            Flow row = Flow.row()
+                .size(102, 14)
+                .childPadding(2);
+
+            row.child(
+                new ItemDisplayWidget().size(12)
+                    .disableThemeBackground(true)
+                    .disableHoverThemeBackground(true)
+                    .displayAmount(false)
+                    .item(template.get(1)));
+
+            row.child(
+                IKey.dynamic(() -> formatMachineRowCount(isMiner, tier, rowIdx))
+                    .asWidget()
+                    .color(DARK_TEXT)
+                    .scale(0.8f)
+                    .textAlign(Alignment.CenterLeft)
+                    .expanded()
+                    .height(12)
+                    .tooltipAutoUpdate(true)
+                    .tooltipBuilder(tip -> buildTierTooltip(tip, isMiner, tier, rowIdx)));
+
+            row.child(
+                new ButtonWidget<>().size(12, 12)
+                    .overlay(
+                        IKey.str("-")
+                            .scale(0.8f))
+                    .tooltipBuilder(tip -> tip.addLine(tr("futa_gtnh.space_center.gui.tt_shift_step")))
+                    .onMousePressed(b -> {
+                        int step = Interactable.hasShiftDown() ? 4 : 1;
+                        int cur = parseInt(configCount(configValue.getStringValue(), rowIdx));
+                        counterValues[rowIdx].setIntValue(Math.max(0, cur - step));
+                        return true;
+                    }));
+
+            row.child(
+                new ButtonWidget<>().size(12, 12)
+                    .overlay(
+                        IKey.str("+")
+                            .scale(0.8f))
+                    .tooltipAutoUpdate(true)
+                    .tooltipBuilder(tip -> {
+                        int avail = poolAvailable(isMiner, tier);
+                        if (avail <= 0) {
+                            tip.addLine(EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.tt_no_stock"));
+                        } else {
+                            tip.addLine(tr("futa_gtnh.space_center.gui.tt_add_machine", avail));
+                        }
+                        tip.addLine(EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.tt_shift_step"));
+                    })
+                    .onMousePressed(b -> {
+                        int step = Interactable.hasShiftDown() ? 4 : 1;
+                        int cur = parseInt(configCount(configValue.getStringValue(), rowIdx));
+                        counterValues[rowIdx].setIntValue(cur + step);
+                        return true;
+                    }));
+
+            col.child(row);
         }
-
-        for (int l = 0; l < MAX_VEIN_LINES; l++) {
-            final int line = l;
-            page.child(
-                text(
-                    () -> formatVeinLine(configValue.getStringValue(), line),
-                    0.8f,
-                    VEIN_X,
-                    COUNTER_Y0 + l * COUNTER_PITCH));
-        }
-
-        IntSyncValue fluid = new IntSyncValue(this::fluidSelRaw, this::applyFluidSel).allowC2S();
-        sync.syncValue("scFluid", fluid);
-        int fluidY = PAGE_H - 8;
-        page.child(button(12, 8, 0, fluidY, IKey.str("<"), b -> {
-            fluid.setIntValue(Math.max(0, fluidSelRaw() - 1));
-            return true;
-        }));
-        page.child(text(() -> tr("futa_gtnh.space_center.gui.field"), 0.8f, 16, fluidY));
-        page.child(
-            text(() -> formatFluidName(planetsValue.getStringValue(), configValue.getStringValue()), 0.8f, 42, fluidY));
-        page.child(button(12, 8, PAGE_W - 12, fluidY, IKey.str(">"), b -> {
-            fluid.setIntValue(fluidSelRaw() + 1);
-            return true;
-        }));
-        return page;
+        return col;
     }
 
     // ------------------------------------------------------------------
-    // 页 2：运行与 IO
+    // 中下：机器 I/O 与子面板栏
     // ------------------------------------------------------------------
 
-    private ParentWidget<?> buildRunPage(PanelSyncManager sync) {
-        ParentWidget<?> page = new ParentWidget<>().size(PAGE_W, PAGE_H);
-        StringSyncValue machines = new StringSyncValue(this::encodeMachines);
-        sync.syncValue("scMachines", machines);
-        IntSyncValue action = new IntSyncValue(() -> 0, this::doAction).allowC2S();
-        sync.syncValue("scAction", action);
-
-        page.child(text(() -> tr("futa_gtnh.space_center.gui.input_hint.0"), 0.7f, 4, 0));
-        page.child(text(() -> tr("futa_gtnh.space_center.gui.input_hint.1"), 0.7f, 4, 8));
-
-        page.child(button(68, 14, 0, 17, IKey.lang("futa_gtnh.space_center.gui.flush"), b -> {
-            action.setIntValue(1);
-            return true;
-        }));
-        // 按钮上直接写明会重置哪颗星球：它作用于「星球页里最后选中的那颗」，不说清楚就是盲操作
-        page.child(button(120, 14, 72, 17, IKey.dynamic(this::formatResetLabel), b -> {
-            action.setIntValue(2);
-            return true;
-        }));
-
-        for (int l = 0; l < MAX_SUMMARY_LINES; l++) {
-            final int line = l;
-            page.child(text(() -> formatMachineLine(machines.getStringValue(), line), 0.7f, 4, 34 + l * 8));
-        }
-        return page;
+    private Flow buildActionBar() {
+        return Flow.row()
+            .size(344, 18)
+            .childPadding(4)
+            .child(
+                new ButtonWidget<>().size(96, 18)
+                    .overlay(
+                        GTGuiTextures.OVERLAY_BUTTON_IMPORT.asIcon()
+                            .size(14, 14)
+                            .alignment(Alignment.CenterLeft)
+                            .marginLeft(2),
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_import"))
+                            .scale(0.82f)
+                            .color(DARK_TEXT)
+                            .alignment(Alignment.CenterLeft)
+                            .asIcon()
+                            .expandWidth()
+                            .expandHeight()
+                            .marginLeft(18))
+                    .tooltipBuilder(t -> t.addLine(tr("futa_gtnh.space_center.gui.tt_import")))
+                    .onMousePressed(b -> {
+                        actionValue.setIntValue(3);
+                        return true;
+                    }))
+            .child(
+                new ButtonWidget<>().size(96, 18)
+                    .overlay(
+                        GTGuiTextures.OVERLAY_BUTTON_EXPORT.asIcon()
+                            .size(14, 14)
+                            .alignment(Alignment.CenterLeft)
+                            .marginLeft(2),
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_export_idle"))
+                            .scale(0.82f)
+                            .color(DARK_TEXT)
+                            .alignment(Alignment.CenterLeft)
+                            .asIcon()
+                            .expandWidth()
+                            .expandHeight()
+                            .marginLeft(18))
+                    .tooltipBuilder(t -> t.addLine(tr("futa_gtnh.space_center.gui.tt_export_idle")))
+                    .onMousePressed(b -> {
+                        actionValue.setIntValue(4);
+                        return true;
+                    }))
+            .child(
+                new ButtonWidget<>().size(74, 18)
+                    .overlay(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_warehouse"))
+                            .scale(0.82f))
+                    .tooltipBuilder(t -> t.addLine(tr("futa_gtnh.space_center.gui.tt_warehouse")))
+                    .onMousePressed(b -> {
+                        toggleSubPanel("warehouse");
+                        return true;
+                    }))
+            .child(
+                new ButtonWidget<>().size(66, 18)
+                    .overlay(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_monitor"))
+                            .scale(0.82f))
+                    .tooltipBuilder(t -> t.addLine(tr("futa_gtnh.space_center.gui.tt_monitor")))
+                    .onMousePressed(b -> {
+                        toggleSubPanel("monitor");
+                        return true;
+                    }));
     }
+
+    private void toggleSubPanel(String key) {
+        IPanelHandler handler = panelMap.get(key);
+        if (handler == null) return;
+        if (handler.isPanelOpen()) handler.closePanel();
+        else handler.openPanel();
+    }
+
+    // ------------------------------------------------------------------
+    // 底部：背包 + 火箭通行证槽 + GT 标准控制钮 + 故障提示
+    // ------------------------------------------------------------------
+
+    private Flow buildBottomRow(PanelSyncManager syncManager) {
+        Flow rightCol = Flow.column()
+            .size(174, 76)
+            .childPadding(4)
+            .crossAxisAlignment(Alignment.CrossAxis.START);
+
+        // Row A: 火箭通行证槽
+        Flow rocketRow = Flow.row()
+            .size(174, 20)
+            .childPadding(4)
+            .child(
+                new ItemSlot().size(18)
+                    .background(GTGuiTextures.SLOT_ITEM_STANDARD)
+                    .slot(new ModularSlot(multiblock.inventoryHandler, 1) {
+
+                        @Override
+                        public int getSlotStackLimit() {
+                            return multiblock.getInventoryStackLimit();
+                        }
+                    }.singletonSlotGroup())
+                    .tooltipBuilder(t -> t.addLine(tr("futa_gtnh.space_center.gui.tt_rocket_slot"))))
+            .child(
+                Flow.column()
+                    .expanded()
+                    .height(18)
+                    .crossAxisAlignment(Alignment.CrossAxis.START)
+                    .child(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.rocket_slot"))
+                            .asWidget()
+                            .color(DARK_TEXT)
+                            .scale(0.82f)
+                            .height(9))
+                    .child(
+                        IKey.dynamic(this::formatRocketSlotSub)
+                            .asWidget()
+                            .color(DARK_TEXT)
+                            .scale(0.75f)
+                            .height(8)));
+        rightCol.child(rocketRow);
+
+        // Row B: GT 标准控制钮（电源开关 + 结构刷新 + 消音 + GT Logo）
+        Flow ctrlRow = Flow.row()
+            .size(174, 20)
+            .childPadding(4)
+            .child(createPowerSwitchButton().size(18, 18))
+            .child(createStructureUpdateButton(syncManager))
+            .child(
+                CommonButtons.createMuffleButton("mufflerSyncer")
+                    .size(18, 18))
+            .child(
+                new Widget<>().size(18, 18)
+                    .widgetTheme(GTWidgetThemes.PICTURE_LOGO));
+        rightCol.child(ctrlRow);
+
+        // Row C: 结构 / 维护 / 配方停机摘要
+        rightCol.child(
+            IKey.dynamic(this::formatFooterDiagnostic)
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.78f)
+                .size(174, 24)
+                .textAlign(Alignment.TopLeft));
+
+        return Flow.row()
+            .size(344, 76)
+            .childPadding(8)
+            .child(SlotGroupWidget.playerInventory(false))
+            .child(rightCol);
+    }
+
+    // ------------------------------------------------------------------
+    // 子面板：机器仓库 & 运行监控
+    // ------------------------------------------------------------------
+
+    private ModularPanel buildWarehousePanel(ModularPanel parent) {
+        ModularPanel panel = new ModularPanel("scWarehousePanel").relative(parent)
+            .size(252, 198)
+            .background(GTGuiTextures.BACKGROUND_STANDARD);
+        panel.child(ButtonWidget.panelCloseButton());
+
+        Flow col = Flow.column()
+            .full()
+            .padding(8)
+            .childPadding(3)
+            .crossAxisAlignment(Alignment.CrossAxis.START);
+
+        col.child(
+            IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.warehouse_title"))
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(1.0f)
+                .height(12));
+
+        for (int i = 0; i < 8; i++) {
+            final int rowIdx = i;
+            final boolean isMiner = i < 4;
+            final int tier = (i % 4) + 1;
+            ItemList template = isMiner ? MTESpaceMiningCenter.MINER_ITEMS[tier - 1]
+                : MTESpaceMiningCenter.DRILLER_ITEMS[tier - 1];
+
+            Flow row = Flow.row()
+                .size(236, 17)
+                .childPadding(3);
+            row.child(
+                new ItemDisplayWidget().size(16)
+                    .disableThemeBackground(true)
+                    .disableHoverThemeBackground(true)
+                    .displayAmount(false)
+                    .item(template.get(1)));
+            row.child(
+                IKey.dynamic(() -> formatWarehouseRow(isMiner, tier))
+                    .asWidget()
+                    .color(DARK_TEXT)
+                    .scale(0.82f)
+                    .expanded()
+                    .height(14)
+                    .textAlign(Alignment.CenterLeft));
+            row.child(
+                new ButtonWidget<>().size(34, 15)
+                    .overlay(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_exp1"))
+                            .scale(0.78f))
+                    .onMousePressed(b -> {
+                        actionValue.setIntValue(100 + rowIdx);
+                        return true;
+                    }));
+            row.child(
+                new ButtonWidget<>().size(34, 15)
+                    .overlay(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.btn_exp_all"))
+                            .scale(0.78f))
+                    .onMousePressed(b -> {
+                        actionValue.setIntValue(200 + rowIdx);
+                        return true;
+                    }));
+            col.child(row);
+        }
+
+        col.child(
+            IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.warehouse_hint"))
+                .asWidget()
+                .color(DARK_TEXT)
+                .scale(0.75f)
+                .size(236, 16)
+                .textAlign(Alignment.TopLeft));
+
+        panel.child(col);
+        return panel;
+    }
+
+    private ModularPanel buildMonitorPanel(ModularPanel parent) {
+        ModularPanel panel = new ModularPanel("scMonitorPanel").relative(parent)
+            .size(290, 206)
+            .background(GTGuiTextures.BACKGROUND_STANDARD);
+        panel.child(ButtonWidget.panelCloseButton());
+
+        Flow col = Flow.column()
+            .full()
+            .padding(8)
+            .childPadding(4)
+            .crossAxisAlignment(Alignment.CrossAxis.START);
+
+        Flow topRow = Flow.row()
+            .size(274, 16)
+            .childPadding(6)
+            .child(
+                IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.monitor_title"))
+                    .asWidget()
+                    .color(DARK_TEXT)
+                    .scale(1.0f)
+                    .expanded()
+                    .height(14)
+                    .textAlign(Alignment.CenterLeft))
+            .child(
+                new ButtonWidget<>().size(74, 16)
+                    .overlay(
+                        IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.flush"))
+                            .scale(0.8f))
+                    .onMousePressed(b -> {
+                        actionValue.setIntValue(1);
+                        return true;
+                    }));
+        col.child(topRow);
+
+        monitorListWidget = new ListWidget<>().full()
+            .collapseDisabledChild();
+        for (int i = 0; i < MAX_MONITOR_ROWS; i++) {
+            final int line = i;
+            monitorListWidget.child(
+                IKey.dynamic(() -> formatMonitorLine(line))
+                    .asWidget()
+                    .color(Color.WHITE.main)
+                    .scale(0.78f)
+                    .fullWidth()
+                    .height(10)
+                    .setEnabledIf(w -> hasMonitorLine(line)));
+        }
+
+        col.child(
+            new ParentWidget<>().size(274, 164)
+                .padding(4)
+                .widgetTheme(GTWidgetThemes.BACKGROUND_TERMINAL)
+                .child(monitorListWidget));
+
+        panel.child(col);
+        return panel;
+    }
+
+    // ------------------------------------------------------------------
+    // 服务端动作与数据编码
+    // ------------------------------------------------------------------
 
     private void doAction(int value) {
         if (value == 1) {
@@ -383,23 +789,24 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
             if (info == null) return;
             for (SpaceCenterMachine machine : multiblock.machines()) {
                 if (!machine.planet.equals(info.dimName)) continue;
-                if (machine instanceof SpaceCenterMiner miner) miner.resetVein();
+                if (machine instanceof SpaceCenterMiner miner) {
+                    miner.resetSector(multiblock.allocateNextSector(info.dimName));
+                }
                 machine.pauseReason = null;
             }
+        } else if (value == 3) {
+            multiblock.importMachinesFromInputBus();
+        } else if (value == 4) {
+            multiblock.exportIdleMachines();
+        } else if (value >= 100 && value < 108) {
+            int row = value - 100;
+            multiblock.exportIdleMachine(row < 4, (row % 4) + 1, false);
+        } else if (value >= 200 && value < 208) {
+            int row = value - 200;
+            multiblock.exportIdleMachine(row < 4, (row % 4) + 1, true);
         }
     }
 
-    private String formatResetLabel() {
-        String name = planetNameAt(selectedValue.getIntValue());
-        String label = tr("futa_gtnh.space_center.gui.reset_vein");
-        return name == null ? label : label + ": " + planetDisplayName(name);
-    }
-
-    // ------------------------------------------------------------------
-    // 服务端数据编码（原始 token，客户端拼本地化）
-    // ------------------------------------------------------------------
-
-    /** 只允许服务端实例调：客户端本地的星球表不可信。 */
     private List<PlanetRegistry.PlanetInfo> planets() {
         return PlanetRegistry.planets();
     }
@@ -410,26 +817,30 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
         return list.get(selectedPlanet);
     }
 
-    /** name F tier F flags F fluidRegistry列表(逗号分隔)。flags：1=已勘查 2=有矿脉 4=有油田 8=已配置 16=火箭等级够 32=有机器在转。 */
+    /** dimName F abbr F tier F flags F fluids(reg:maxAmount;...) */
     private String encodePlanets() {
         StringBuilder sb = new StringBuilder();
         int rocketTier = multiblock.rocketTier();
         for (PlanetRegistry.PlanetInfo info : planets()) {
             if (sb.length() > 0) sb.append(R);
             int flags = 0;
-            if (multiblock.isSurveyed(info)) flags |= 1;
             if (info.hasVeins()) flags |= 2;
             if (info.hasFluids()) flags |= 4;
             MTESpaceMiningCenter.PlanetConfig config = multiblock.configFor(info.dimName, false);
             if (config != null && config.total() > 0) flags |= 8;
             if (rocketTier > 0 && rocketTier >= info.tierRequirement) flags |= 16;
             if (hasRunningMachine(info.dimName)) flags |= 32;
+
             StringBuilder fluids = new StringBuilder();
-            for (gregtech.api.objects.GTUOFluid fluid : info.fluids) {
-                if (fluids.length() > 0) fluids.append(',');
-                fluids.append(fluid.Registry);
+            for (GTUOFluid fluid : info.fluids) {
+                if (fluids.length() > 0) fluids.append(';');
+                fluids.append(fluid.Registry)
+                    .append(':')
+                    .append(VirtualOilField.upperBoundPerChunkPerCycle(fluid));
             }
             sb.append(info.dimName)
+                .append(F)
+                .append(info.abbr)
                 .append(F)
                 .append(info.tierRequirement)
                 .append(F)
@@ -447,12 +858,16 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
         return false;
     }
 
-    /** planetName F m0..m3 F d0..d3 F fluidIdx F veins（primaryInternalName:weight，逗号分隔，按权重降序）。 */
+    /** planetName F abbr F tierReq F m0..m3 F d0..d3 F fluidIdx F veins */
     private String encodeConfig() {
         PlanetRegistry.PlanetInfo info = selected();
         if (info == null) return "";
         MTESpaceMiningCenter.PlanetConfig config = multiblock.configFor(info.dimName, false);
-        StringBuilder sb = new StringBuilder(info.dimName).append(F);
+        StringBuilder sb = new StringBuilder(info.dimName).append(F)
+            .append(info.abbr)
+            .append(F)
+            .append(info.tierRequirement)
+            .append(F);
         for (int i = 0; i < 4; i++) sb.append(config == null ? 0 : config.miners[i])
             .append(i < 3 ? ',' : ' ');
         sb.append(F);
@@ -460,12 +875,11 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
             .append(i < 3 ? ',' : ' ');
         sb.append(F)
             .append(fluidIndexOf(info, config == null ? null : config.fluidKey))
-            .append(F);
-        sb.append(encodeVeins(info));
+            .append(F)
+            .append(encodeVeins(info));
         return sb.toString();
     }
 
-    /** 矿脉按权重降序（同权重按名字），客户端拿去算百分比。 */
     private static String encodeVeins(PlanetRegistry.PlanetInfo info) {
         TreeMap<Integer, List<String>> byWeight = new TreeMap<>((a, b) -> Integer.compare(b, a));
         for (gregtech.common.WorldgenGTOreLayer vein : info.veins) {
@@ -495,40 +909,76 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
         return 0;
     }
 
-    /** rocketTier F euPerTick F configured F running F capacity F height F lubricantPerSecond。 */
+    /**
+     * [0]rocketTier [1]eu [2]running [3]deployedMiners [4]deployedDrillers
+     * [5]availMiners [6]availDrillers [7]lubricantPerSec [8]structureOk [9]failureId [10]active
+     */
     private String encodeStatus() {
         long eu = 0;
         int running = 0;
         int lubricated = 0;
+        int depMiners = 0;
+        int depDrillers = 0;
         int rocketTier = multiblock.rocketTier();
         for (SpaceCenterMachine machine : multiblock.machines()) {
+            if (machine.type() == SpaceCenterMachine.Type.MINER) depMiners++;
+            else depDrillers++;
             if (machine.pauseReason == null) running++;
             if (!multiblock.canOperate(PlanetRegistry.byName(machine.planet), rocketTier)) continue;
             eu += machine.euPerTick();
             if (machine.pauseReason == null) lubricated++;
         }
+        String failId = "";
+        if (!multiblock.mMachine) failId = "no_structure";
+        else if (multiblock.getCheckRecipeResult() != null && !multiblock.getCheckRecipeResult()
+            .wasSuccessful()) {
+                failId = multiblock.getCheckRecipeResult()
+                    .getID();
+            }
+        boolean active = multiblock.getBaseMetaTileEntity() != null && multiblock.getBaseMetaTileEntity()
+            .isActive();
+
         return rocketTier + ""
             + F
             + eu
-            + ""
-            + F
-            + multiblock.machines()
-                .size()
-            + ""
             + F
             + running
-            + ""
             + F
-            + multiblock.capacity()
-            + ""
+            + depMiners
             + F
-            + multiblock.structureHeight()
-            + ""
+            + depDrillers
             + F
-            + lubricated * com.futa_gtnh.Config.spaceCenterLubricantPerMachine;
+            + multiblock.totalAvailable(true)
+            + F
+            + multiblock.totalAvailable(false)
+            + F
+            + (lubricated * com.futa_gtnh.Config.spaceCenterLubricantPerMachine)
+            + F
+            + (multiblock.mMachine ? 1 : 0)
+            + F
+            + failId
+            + F
+            + (active ? 1 : 0);
     }
 
-    /** 按「星球,类型(0矿机/1钻机),等级,状态」聚合成 planet,type,tier,state,count 行。 */
+    /** storedM0..3 F deployedM0..3 F storedD0..3 F deployedD0..3 */
+    private String encodePool() {
+        StringBuilder sb = new StringBuilder();
+        for (int t = 1; t <= 4; t++) sb.append(multiblock.storedCount(true, t))
+            .append(t < 4 ? ',' : ' ');
+        sb.append(F);
+        for (int t = 1; t <= 4; t++) sb.append(multiblock.deployedCount(true, t))
+            .append(t < 4 ? ',' : ' ');
+        sb.append(F);
+        for (int t = 1; t <= 4; t++) sb.append(multiblock.storedCount(false, t))
+            .append(t < 4 ? ',' : ' ');
+        sb.append(F);
+        for (int t = 1; t <= 4; t++) sb.append(multiblock.deployedCount(false, t))
+            .append(t < 4 ? ',' : ' ');
+        return sb.toString();
+    }
+
+    /** 按「星球,类型,等级,状态」聚合：planet,abbr,type,tier,state,count,sector */
     private String encodeMachines() {
         TreeMap<String, int[]> groups = new TreeMap<>();
         for (SpaceCenterMachine machine : multiblock.machines()) {
@@ -536,21 +986,29 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
             if (machine.pauseReason != null) state = machine.pauseReason;
             else if (isDescending(machine)) state = "descend";
             else state = "work";
+
+            PlanetRegistry.PlanetInfo info = PlanetRegistry.byName(machine.planet);
+            String abbr = info == null ? "" : info.abbr;
             String key = machine.planet + ","
+                + abbr
+                + ","
                 + (machine.type() == SpaceCenterMachine.Type.MINER ? 0 : 1)
                 + ","
                 + machine.tier
                 + ","
                 + state;
-            int[] count = groups.computeIfAbsent(key, k -> new int[1]);
-            count[0]++;
+            int[] data = groups.computeIfAbsent(key, k -> new int[2]);
+            data[0]++;
+            if (machine instanceof SpaceCenterMiner miner) data[1] = miner.sector;
         }
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, int[]> entry : groups.entrySet()) {
             if (sb.length() > 0) sb.append(R);
             sb.append(entry.getKey())
                 .append(',')
-                .append(entry.getValue()[0]);
+                .append(entry.getValue()[0])
+                .append(',')
+                .append(entry.getValue()[1]);
         }
         return sb.toString();
     }
@@ -562,7 +1020,7 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
     }
 
     // ------------------------------------------------------------------
-    // 配置写入（服务端，带容量钳制）
+    // 配置写入（服务端，按仓库可用台数钳制）
     // ------------------------------------------------------------------
 
     private int configCountRaw(int row) {
@@ -577,11 +1035,13 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
     private void applyCount(int row, int value) {
         PlanetRegistry.PlanetInfo info = selected();
         if (info == null) return;
+        boolean isMiner = row < 4;
+        int tier = (row % 4) + 1;
         MTESpaceMiningCenter.PlanetConfig config = multiblock.configFor(info.dimName, true);
-        int[] array = row < 4 ? config.miners : config.drillers;
-        int others = config.total() - array[row % 4];
-        // 客户端发来的是任意 int：钳到 [0, 剩余机位]，既不能塞负数也不能超过机位容量
-        array[row % 4] = SpaceCenterMachine.clamp(value, 0, Math.max(0, multiblock.capacity() - others));
+        int[] array = isMiner ? config.miners : config.drillers;
+        int current = array[tier - 1];
+        int maxAllowed = current + multiblock.availableCount(isMiner, tier);
+        array[tier - 1] = SpaceCenterMachine.clamp(value, 0, Math.max(0, maxAllowed));
         multiblock.reconcileMachines();
     }
 
@@ -596,7 +1056,6 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
         if (info == null || info.fluids.isEmpty()) return;
         int clamped = SpaceCenterMachine.clamp(value, 0, info.fluids.size() - 1);
         multiblock.configFor(info.dimName, true).fluidKey = info.fluids.get(clamped).Registry;
-        // 换油田后该星球钻机的固定产量要重算
         for (SpaceCenterMachine machine : multiblock.machines()) {
             if (machine instanceof SpaceCenterDriller driller && machine.planet.equals(info.dimName)) {
                 driller.resetRate();
@@ -606,17 +1065,430 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
     }
 
     // ------------------------------------------------------------------
-    // 客户端格式化（本地化都在这里做；只读同步串，不碰星球表）
+    // 客户端解码与本地化（全部在客户端执行）
     // ------------------------------------------------------------------
 
-    /**
-     * 取词条并填参数。
-     *
-     * <p>
-     * 占位符和传参对不上（改文案漏了一个、或者换语言后数量不一致）时 {@link String#format} 会抛
-     * {@link IllegalFormatException}——那是每一次重绘都会走到的地方，等于界面一打开就崩。
-     * 这里改成把原文和参数原样显示出来：难看，但看得见是哪条词条出了问题。
-     */
+    private String formatHeaderLine(int line) {
+        String raw = statusValue.getStringValue();
+        if (raw.isEmpty()) return "";
+        String[] p = raw.split(String.valueOf(F), -1);
+        if (p.length < 11) return "";
+        int rocket = parseInt(p[0]);
+        long eu = parseLong(p[1]);
+        int depM = parseInt(p[3]);
+        int depD = parseInt(p[4]);
+        int avM = parseInt(p[5]);
+        int avD = parseInt(p[6]);
+        long lube = parseLong(p[7]);
+        boolean structOk = parseInt(p[8]) == 1;
+        String failId = p[9];
+        boolean active = parseInt(p[10]) == 1;
+
+        if (line == 0) {
+            String rocketStr = rocket > 0 ? EnumChatFormatting.AQUA + "T" + rocket + EnumChatFormatting.WHITE
+                : EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.no_rocket") + EnumChatFormatting.WHITE;
+            return tr(
+                "futa_gtnh.space_center.gui.hdr0",
+                rocketStr,
+                EnumChatFormatting.YELLOW + formatNumber(eu) + EnumChatFormatting.WHITE,
+                EnumChatFormatting.GOLD + formatNumber(lube) + EnumChatFormatting.WHITE);
+        }
+        String stateStr;
+        if (!structOk) {
+            stateStr = EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.hdr_incomplete");
+        } else if (active) {
+            stateStr = EnumChatFormatting.GREEN + tr("futa_gtnh.space_center.gui.active");
+        } else if (!failId.isEmpty()) {
+            stateStr = EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.hdr_stopped");
+        } else {
+            stateStr = EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.idle");
+        }
+        return tr("futa_gtnh.space_center.gui.hdr1", depM, depD, avM, avD, stateStr);
+    }
+
+    private String planetField(int index, int field) {
+        String raw = planetsValue == null ? "" : planetsValue.getStringValue();
+        if (raw.isEmpty()) return null;
+        String[] rows = raw.split(String.valueOf(R));
+        if (index < 0 || index >= rows.length) return null;
+        String[] cols = rows[index].split(String.valueOf(F), -1);
+        return field < cols.length ? cols[field] : "";
+    }
+
+    private ItemStack planetStackAt(int index) {
+        String dimName = planetField(index, 0);
+        if (dimName == null || dimName.isEmpty()) return null;
+        String abbr = planetField(index, 1);
+        return resolvePlanetStack(abbr);
+    }
+
+    private ItemStack selectedPlanetStack() {
+        String raw = configValue.getStringValue();
+        if (raw.isEmpty()) return null;
+        String[] p = raw.split(String.valueOf(F), -1);
+        return p.length > 1 ? resolvePlanetStack(p[1]) : null;
+    }
+
+    private static ItemStack resolvePlanetStack(String abbr) {
+        if (abbr != null && !abbr.isEmpty()) {
+            ItemStack stack = ItemDimensionDisplay.getItem(abbr);
+            if (stack != null) return stack;
+        }
+        return new ItemStack(Blocks.packed_ice);
+    }
+
+    private String formatPlanetRowLabel(int index) {
+        String dimName = planetField(index, 0);
+        if (dimName == null || dimName.isEmpty()) return "";
+        String abbr = planetField(index, 1);
+        int flags = parseInt(planetField(index, 3));
+
+        String name = planetDisplayName(dimName, abbr);
+        String badge;
+        if ((flags & 16) == 0) badge = EnumChatFormatting.DARK_RED + "T" + planetField(index, 2);
+        else if ((flags & 32) != 0) badge = EnumChatFormatting.DARK_GREEN + tr("futa_gtnh.space_center.gui.badge_on");
+        else if ((flags & 8) != 0) badge = EnumChatFormatting.GOLD + tr("futa_gtnh.space_center.gui.badge_cfg");
+        else badge = "";
+
+        return cut(name, 8) + (badge.isEmpty() ? "" : " " + badge);
+    }
+
+    private void buildPlanetRowTooltip(RichTooltip tooltip, int index) {
+        String dimName = planetField(index, 0);
+        if (dimName == null || dimName.isEmpty()) return;
+        String abbr = planetField(index, 1);
+        int tier = parseInt(planetField(index, 2));
+        int flags = parseInt(planetField(index, 3));
+
+        tooltip.addLine(EnumChatFormatting.WHITE + planetDisplayName(dimName, abbr) + " (T" + tier + ")");
+        if ((flags & 16) == 0) {
+            tooltip.addLine(EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.locked", tier));
+        } else if ((flags & 32) != 0) {
+            tooltip.addLine(EnumChatFormatting.GREEN + tr("futa_gtnh.space_center.gui.active"));
+        } else if ((flags & 8) != 0) {
+            tooltip.addLine(EnumChatFormatting.GOLD + tr("futa_gtnh.space_center.gui.paused"));
+        } else {
+            tooltip.addLine(EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.idle"));
+        }
+        String fluidsStr = planetField(index, 4);
+        if (fluidsStr != null && !fluidsStr.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (String item : fluidsStr.split(";")) {
+                int colon = item.indexOf(':');
+                String reg = colon >= 0 ? item.substring(0, colon) : item;
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(fluidLocalizedName(reg));
+            }
+            tooltip.addLine(EnumChatFormatting.AQUA + tr("futa_gtnh.space_center.gui.tt_oils", sb.toString()));
+        }
+    }
+
+    private String formatSelectedTitle() {
+        String raw = configValue.getStringValue();
+        if (raw.isEmpty()) return "";
+        String[] p = raw.split(String.valueOf(F), -1);
+        if (p.length < 3) return "";
+        return planetDisplayName(p[0], p[1]) + " (T" + p[2] + ")";
+    }
+
+    private int poolStored(boolean isMiner, int tier) {
+        return poolValueAt(isMiner ? 0 : 2, tier - 1);
+    }
+
+    private int poolDeployed(boolean isMiner, int tier) {
+        return poolValueAt(isMiner ? 1 : 3, tier - 1);
+    }
+
+    private int poolAvailable(boolean isMiner, int tier) {
+        return Math.max(0, poolStored(isMiner, tier) - poolDeployed(isMiner, tier));
+    }
+
+    private int poolValueAt(int section, int idx) {
+        String raw = poolValue == null ? "" : poolValue.getStringValue();
+        if (raw.isEmpty()) return 0;
+        String[] sec = raw.split(String.valueOf(F), -1);
+        if (section >= sec.length) return 0;
+        String[] nums = sec[section].split(",");
+        return idx < nums.length ? parseInt(nums[idx]) : 0;
+    }
+
+    private String formatMachineRowCount(boolean isMiner, int tier, int rowIdx) {
+        int deployedHere = parseInt(configCount(configValue.getStringValue(), rowIdx));
+        int avail = poolAvailable(isMiner, tier);
+        String availColor = avail > 0 ? EnumChatFormatting.DARK_GREEN.toString()
+            : EnumChatFormatting.DARK_GRAY.toString();
+        return ROMAN[tier - 1] + " " + deployedHere + "/" + availColor + avail;
+    }
+
+    private String formatWarehouseRow(boolean isMiner, int tier) {
+        int stored = poolStored(isMiner, tier);
+        int deployed = poolDeployed(isMiner, tier);
+        int avail = Math.max(0, stored - deployed);
+        String typeName = tr(isMiner ? "futa_gtnh.space_center.gui.miner" : "futa_gtnh.space_center.gui.driller");
+        return typeName + " "
+            + ROMAN[tier - 1]
+            + "  "
+            + tr("futa_gtnh.space_center.gui.wh_counts", deployed, avail, stored);
+    }
+
+    private static String configCount(String raw, int row) {
+        if (raw.isEmpty()) return "0";
+        String[] p = raw.split(String.valueOf(F), -1);
+        if (p.length < 5) return "0";
+        String[] counts = (row < 4 ? p[3] : p[4]).split(",");
+        int idx = row % 4;
+        return idx < counts.length ? counts[idx].trim() : "0";
+    }
+
+    private void buildVeinTooltip(RichTooltip tooltip, String configRaw) {
+        String[] p = configRaw.split(String.valueOf(F), -1);
+        if (configRaw.isEmpty() || p.length < 7 || p[6].isEmpty()) {
+            tooltip.addLine(tr("futa_gtnh.space_center.gui.no_veins"));
+            return;
+        }
+        tooltip.addLine(EnumChatFormatting.GOLD + tr("futa_gtnh.space_center.gui.veins"));
+        String[] entries = p[6].split(",");
+        long total = 0;
+        for (String entry : entries) {
+            int sep = entry.lastIndexOf(':');
+            if (sep > 0) total += parseInt(entry.substring(sep + 1));
+        }
+        int shown = 0;
+        for (String entry : entries) {
+            if (shown++ >= 20) {
+                tooltip.addLine(
+                    EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.more_veins", entries.length - 20));
+                break;
+            }
+            int sep = entry.lastIndexOf(':');
+            if (sep <= 0) continue;
+            int w = parseInt(entry.substring(sep + 1));
+            long pct = total == 0 ? 0 : Math.round(w * 100D / total);
+            tooltip.addLine(materialDisplayName(entry.substring(0, sep)) + " — " + pct + "% (" + w + ")");
+        }
+    }
+
+    private void buildResetTooltip(RichTooltip tooltip) {
+        String raw = configValue.getStringValue();
+        if (raw.isEmpty()) return;
+        String[] p = raw.split(String.valueOf(F), -1);
+        String name = p.length > 1 ? planetDisplayName(p[0], p[1]) : p[0];
+        tooltip.addLine(EnumChatFormatting.YELLOW + tr("futa_gtnh.space_center.gui.tt_reset", name));
+    }
+
+    private void buildTierTooltip(RichTooltip tooltip, boolean miner, int tier, int rowIdx) {
+        int deployedHere = parseInt(configCount(configValue.getStringValue(), rowIdx));
+        int avail = poolAvailable(miner, tier);
+        int stored = poolStored(miner, tier);
+        if (miner) {
+            int side = SpaceCenterMachine.minerAreaSide(tier);
+            tooltip.addLine(EnumChatFormatting.WHITE + tr("futa_gtnh.space_center.gui.miner") + " " + ROMAN[tier - 1]);
+            tooltip.addLine(
+                EnumChatFormatting.AQUA + tr(
+                    "futa_gtnh.space_center.gui.tt.miner",
+                    formatNumber(SpaceCenterMachine.minerEu(tier)),
+                    SpaceCenterMachine.minerCycle(tier),
+                    side,
+                    side,
+                    side * side));
+        } else {
+            int range = SpaceCenterMachine.DRILLER_RANGE_CHUNKS[tier - 1];
+            tooltip
+                .addLine(EnumChatFormatting.WHITE + tr("futa_gtnh.space_center.gui.driller") + " " + ROMAN[tier - 1]);
+            tooltip.addLine(
+                EnumChatFormatting.AQUA + tr(
+                    "futa_gtnh.space_center.gui.tt.driller",
+                    formatNumber(SpaceCenterMachine.drillerEu(tier)),
+                    range,
+                    range,
+                    range * range,
+                    com.futa_gtnh.Config.spaceCenterOilYieldFactor));
+            int expectedMbPerSec = expectedDrillerMbPerSec(tier);
+            if (expectedMbPerSec > 0) {
+                tooltip.addLine(
+                    EnumChatFormatting.GREEN
+                        + tr("futa_gtnh.space_center.gui.tt_driller_rate", formatNumber(expectedMbPerSec)));
+            }
+        }
+        tooltip.addLine(
+            EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.tt_pool_line", deployedHere, avail, stored));
+    }
+
+    private int expectedDrillerMbPerSec(int tier) {
+        String[] selectedFluid = selectedFluidInfo();
+        if (selectedFluid == null) return 0;
+        int perChunk = parseInt(selectedFluid[1]);
+        if (perChunk <= 0) return 0;
+        int range = SpaceCenterMachine.DRILLER_RANGE_CHUNKS[tier - 1];
+        int perCycle = Math.max(
+            1,
+            (int) Math.floor(perChunk * (double) range * range * com.futa_gtnh.Config.spaceCenterOilYieldFactor));
+        // 8t 周期 -> 每秒 2.5 个周期
+        return (int) Math.round(perCycle * 20.0D / 8.0D);
+    }
+
+    /** 返回当前选中星球所选油田的 {fluidRegistry, upperBoundPerChunk, index, totalCount}，无则返回 null。 */
+    private String[] selectedFluidInfo() {
+        String configRaw = configValue.getStringValue();
+        String planetsRaw = planetsValue.getStringValue();
+        if (configRaw.isEmpty() || planetsRaw.isEmpty()) return null;
+        String[] cfg = configRaw.split(String.valueOf(F), -1);
+        if (cfg.length < 6) return null;
+        int sel = parseInt(cfg[5]);
+        for (String row : planetsRaw.split(String.valueOf(R))) {
+            String[] f = row.split(String.valueOf(F), -1);
+            if (f.length < 5 || !f[0].equals(cfg[0]) || f[4].isEmpty()) continue;
+            String[] fluids = f[4].split(";");
+            int idx = SpaceCenterMachine.clamp(sel, 0, fluids.length - 1);
+            String entry = fluids[idx];
+            int colon = entry.indexOf(':');
+            String reg = colon >= 0 ? entry.substring(0, colon) : entry;
+            String ub = colon >= 0 ? entry.substring(colon + 1) : "0";
+            return new String[] { reg, ub, String.valueOf(idx + 1), String.valueOf(fluids.length) };
+        }
+        return null;
+    }
+
+    private FluidStack selectedFluidStack() {
+        String[] info = selectedFluidInfo();
+        if (info == null) return null;
+        Fluid fluid = FluidRegistry.getFluid(info[0]);
+        return fluid == null ? null : new FluidStack(fluid, 1000);
+    }
+
+    private String formatSelectedFluidLabel() {
+        String[] info = selectedFluidInfo();
+        if (info == null) return tr("futa_gtnh.space_center.gui.no_field");
+        String name = fluidLocalizedName(info[0]);
+        int count = parseInt(info[3]);
+        String idxTag = count > 1 ? " (" + info[2] + "/" + info[3] + ")" : "";
+        return cut(name, 16) + idxTag;
+    }
+
+    private void buildOilFieldTooltip(RichTooltip tooltip) {
+        String configRaw = configValue.getStringValue();
+        String planetsRaw = planetsValue.getStringValue();
+        if (configRaw.isEmpty() || planetsRaw.isEmpty()) return;
+        String[] cfg = configRaw.split(String.valueOf(F), -1);
+        if (cfg.length < 6) return;
+        int sel = parseInt(cfg[5]);
+        for (String row : planetsRaw.split(String.valueOf(R))) {
+            String[] f = row.split(String.valueOf(F), -1);
+            if (f.length < 5 || !f[0].equals(cfg[0])) continue;
+            if (f[4].isEmpty()) {
+                tooltip.addLine(tr("futa_gtnh.space_center.gui.no_field"));
+                return;
+            }
+            tooltip.addLine(EnumChatFormatting.GOLD + tr("futa_gtnh.space_center.gui.tt_oil_header"));
+            String[] fluids = f[4].split(";");
+            int idx = SpaceCenterMachine.clamp(sel, 0, fluids.length - 1);
+            for (int i = 0; i < fluids.length; i++) {
+                int colon = fluids[i].indexOf(':');
+                String reg = colon >= 0 ? fluids[i].substring(0, colon) : fluids[i];
+                int ub = colon >= 0 ? parseInt(fluids[i].substring(colon + 1)) : 0;
+                int t4MbSec = (int) Math
+                    .round(Math.max(1, Math.floor(ub * 64.0D * com.futa_gtnh.Config.spaceCenterOilYieldFactor)) * 2.5D);
+                String prefix = i == idx ? EnumChatFormatting.GREEN + "> " : EnumChatFormatting.GRAY + "  ";
+                tooltip.addLine(prefix + fluidLocalizedName(reg) + " (T4: " + formatNumber(t4MbSec) + " mB/s)");
+            }
+            return;
+        }
+    }
+
+    private String formatRocketSlotSub() {
+        String raw = statusValue.getStringValue();
+        if (raw.isEmpty()) return "";
+        String[] p = raw.split(String.valueOf(F), -1);
+        int tier = p.length > 0 ? parseInt(p[0]) : -1;
+        return tier > 0 ? EnumChatFormatting.DARK_GREEN + tr("futa_gtnh.space_center.gui.rocket_ok", tier)
+            : EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.rocket_empty");
+    }
+
+    private String formatFooterDiagnostic() {
+        String raw = statusValue.getStringValue();
+        if (raw.isEmpty()) return "";
+        String[] p = raw.split(String.valueOf(F), -1);
+        if (p.length < 10) return "";
+        if (parseInt(p[8]) == 0) {
+            return EnumChatFormatting.RED + tr("futa_gtnh.space_center.gui.diag_structure");
+        }
+        String failId = p[9];
+        if (!failId.isEmpty()) {
+            String key = "GT5U.gui.text.recipe_result." + failId;
+            String msg = StatCollector.translateToLocal(key);
+            return EnumChatFormatting.RED + (msg.equals(key) ? failId : msg);
+        }
+        return EnumChatFormatting.DARK_GREEN + tr("futa_gtnh.space_center.gui.diag_ok");
+    }
+
+    private boolean hasMonitorLine(int line) {
+        String raw = machinesValue.getStringValue();
+        if (raw.isEmpty()) return line == 0;
+        return line < raw.split(String.valueOf(R)).length;
+    }
+
+    private String formatMonitorLine(int line) {
+        String raw = machinesValue.getStringValue();
+        if (raw.isEmpty())
+            return line == 0 ? EnumChatFormatting.GRAY + tr("futa_gtnh.space_center.gui.no_machine") : "";
+        String[] rows = raw.split(String.valueOf(R));
+        if (line >= rows.length) return "";
+        String[] f = rows[line].split(",", -1);
+        if (f.length < 7) return "";
+        String planet = planetDisplayName(f[0], f[1]);
+        boolean isMiner = parseInt(f[2]) == 0;
+        String type = tr(isMiner ? "futa_gtnh.space_center.gui.miner" : "futa_gtnh.space_center.gui.driller");
+        String tier = ROMAN[SpaceCenterMachine.clamp(parseInt(f[3]), 1, 4) - 1];
+        String state = f[4];
+        String count = f[5];
+        String sector = f[6];
+        String extra = isMiner ? " [#" + sector + "]" : "";
+        return planet + " " + type + tier + " ×" + count + extra + " " + pauseColor(state) + stateName(state);
+    }
+
+    private static String pauseColor(String state) {
+        if ("work".equals(state)) return EnumChatFormatting.GREEN.toString();
+        if ("descend".equals(state)) return EnumChatFormatting.AQUA.toString();
+        return SpaceCenterMachine.PAUSE_AREA_EXHAUSTED.equals(state) ? EnumChatFormatting.RED.toString()
+            : EnumChatFormatting.GOLD.toString();
+    }
+
+    private static String stateName(String state) {
+        String key = "futa_gtnh.space_center.gui.state." + state;
+        String localized = StatCollector.translateToLocal(key);
+        return localized.equals(key) ? state : localized;
+    }
+
+    private static String fluidLocalizedName(String registryName) {
+        Fluid fluid = FluidRegistry.getFluid(registryName);
+        return fluid == null ? registryName : fluid.getLocalizedName(new FluidStack(fluid, 1000));
+    }
+
+    private static String materialDisplayName(String internalName) {
+        IOreMaterial material = IOreMaterial.findMaterial(internalName);
+        if (material == null) return internalName;
+        String localized = material.getLocalizedName();
+        return localized == null || localized.isEmpty() ? internalName : localized;
+    }
+
+    static String planetDisplayName(String dimName, String abbr) {
+        if (abbr != null && !abbr.isEmpty() && DimensionHelper.ABBR_TO_INTERNAL.containsKey(abbr)) {
+            String fullName = DimensionHelper.getFullName(abbr);
+            String key = DimensionHelper.getDimUnlocalizedName(fullName);
+            if (StatCollector.canTranslate(key)) {
+                return StatCollector.translateToLocal(key);
+            }
+        }
+        String key = "futa_gtnh.space_center.planet." + dimName;
+        String localized = StatCollector.translateToLocal(key);
+        if (localized.equals(key)) {
+            return dimName.isEmpty() ? ""
+                : dimName.substring(0, 1)
+                    .toUpperCase() + dimName.substring(1);
+        }
+        return localized;
+    }
+
     private static String tr(String key, Object... args) {
         String pattern = StatCollector.translateToLocal(key);
         if (args.length == 0) return pattern;
@@ -627,235 +1499,25 @@ public class SpaceCenterGui extends MTEMultiBlockBaseGui<MTESpaceMiningCenter> {
         }
     }
 
-    private static String[] planetRows(String raw) {
-        return raw.isEmpty() ? new String[0] : raw.split(String.valueOf(R));
-    }
-
-    private static String planetNameAt(String raw, int index) {
-        String[] rows = planetRows(raw);
-        if (index < 0 || index >= rows.length) return null;
-        String[] f = rows[index].split(String.valueOf(F));
-        return f.length < 1 || f[0].isEmpty() ? null : f[0];
-    }
-
-    private String planetNameAt(int index) {
-        return planetsValue == null ? null : planetNameAt(planetsValue.getStringValue(), index);
-    }
-
-    /**
-     * 两行状态。字段：[0]火箭等级 [1]EU/t [2]已配置台数 [3]运行中台数 [4]机位容量 [5]层数 [6]润滑油 mB/s。
-     * 拆成两行是因为合成一行在 219px 里放不下（会被终端边框截掉）。
-     */
-    private static String formatStatus(int line, String raw) {
-        if (raw.isEmpty()) return "";
-        String[] p = raw.split(String.valueOf(F));
-        if (p.length < 7) return "";
-        int rocket = parseInt(p[0]);
-        if (line == 0) {
-            return tr(
-                "futa_gtnh.space_center.gui.status.0",
-                rocket > 0 ? String.valueOf(rocket) : "-",
-                p[1],
-                p[2] + "/" + p[4],
-                p[5]);
-        }
-        return tr("futa_gtnh.space_center.gui.status.1", p[3], p[6]);
-    }
-
-    private static String formatPlanetRow(String raw, int index, boolean selected) {
-        String name = planetNameAt(raw, index);
-        if (name == null) return "";
-        String[] f = raw.split(String.valueOf(R))[index].split(String.valueOf(F));
-        int flags = f.length > 2 ? parseInt(f[2]) : 0;
-        int tier = f.length > 1 ? parseInt(f[1]) : 0;
-        String state;
-        String color;
-        if ((flags & 16) == 0) {
-            color = "\u00A7c";
-            state = tr("futa_gtnh.space_center.gui.locked", tier);
-        } else if ((flags & 1) == 0) {
-            color = "\u00A78";
-            state = tr("futa_gtnh.space_center.gui.unsurveyed");
-        } else if ((flags & 32) != 0) {
-            color = "\u00A7a";
-            state = tr("futa_gtnh.space_center.gui.active");
-        } else if ((flags & 8) != 0) {
-            color = "\u00A76";
-            state = tr("futa_gtnh.space_center.gui.paused");
-        } else {
-            color = "\u00A77";
-            state = tr("futa_gtnh.space_center.gui.idle");
-        }
-        return (selected ? "\u00A7e" : "\u00A7f") + planetDisplayName(name) + "  " + color + state;
-    }
-
-    private String formatPageLabel(int page) {
-        int total = planetRows(planetsValue.getStringValue()).length;
-        return tr("futa_gtnh.space_center.gui.page", page + 1, planetPageCount(), total);
-    }
-
-    private static String formatSelectedHeader(String configRaw) {
-        if (configRaw.isEmpty()) return tr("futa_gtnh.space_center.gui.none_selected");
-        String[] p = configRaw.split(String.valueOf(F));
-        String name = p[0].isEmpty() ? null : planetDisplayName(p[0]);
-        int veins = p.length > 4 && !p[4].isEmpty() ? p[4].split(",").length : 0;
-        return tr("futa_gtnh.space_center.gui.selected", name, veins);
-    }
-
-    private static String configCount(String raw, int row) {
-        if (raw.isEmpty()) return "0";
-        String[] p = raw.split(String.valueOf(F));
-        if (p.length < 3) return "0";
-        String[] counts = (row < 4 ? p[1] : p[2]).split(",");
-        int idx = row % 4;
-        return idx < counts.length ? counts[idx].trim() : "0";
-    }
-
-    /** 矿脉列的一行：第 line 行 = 「本地化材料名 百分比%」；超过上限时最后一行写「…还有 N 种」。 */
-    private static String formatVeinLine(String configRaw, int line) {
-        if (configRaw.isEmpty()) return "";
-        String[] p = configRaw.split(String.valueOf(F));
-        if (p.length < 5 || p[4].isEmpty()) return "";
-        String[] entries = p[4].split(",");
-        if (line >= MAX_VEIN_LINES) return "";
-        if (line == MAX_VEIN_LINES - 1 && entries.length > MAX_VEIN_LINES) {
-            return "\u00A78" + tr("futa_gtnh.space_center.gui.more_veins", entries.length - (MAX_VEIN_LINES - 1));
-        }
-        if (line >= entries.length) return "";
-        long total = 0;
-        for (String entry : entries) total += parseInt(entry.substring(entry.lastIndexOf(':') + 1));
-        int sep = entries[line].lastIndexOf(':');
-        String display = materialDisplayName(entries[line].substring(0, sep));
-        long percent = total == 0 ? 0 : Math.round(parseInt(entries[line].substring(sep + 1)) * 100D / total);
-        return cut(display, 13) + " " + percent + "%";
-    }
-
-    /** 矿脉权重预览 tooltip：每行「本地化名: 权重」（客户端按本地语言解析材料名）。 */
-    private static void buildVeinTooltip(RichTooltip tooltip, String configRaw) {
-        String[] p = configRaw.split(String.valueOf(F));
-        if (configRaw.isEmpty() || p.length < 5 || p[4].isEmpty()) return;
-        tooltip.addLine(IKey.lang("futa_gtnh.space_center.gui.veins"));
-        String[] entries = p[4].split(",");
-        int shown = 0;
-        for (String entry : entries) {
-            if (shown++ >= 24) {
-                tooltip.addLine(IKey.dynamic(() -> tr("futa_gtnh.space_center.gui.more_veins", entries.length - 24)));
-                break;
-            }
-            int sep = entry.lastIndexOf(':');
-            if (sep <= 0) continue;
-            tooltip.addLine(
-                IKey.dynamic(() -> materialDisplayName(entry.substring(0, sep)) + ": " + entry.substring(sep + 1)));
-        }
-    }
-
-    /** 这一档机器的数值 tooltip（客户端按等级现算，不走同步）。 */
-    private static void buildTierTooltip(RichTooltip tooltip, boolean miner, int tier) {
-        if (miner) {
-            int side = SpaceCenterMachine.minerAreaSide(tier);
-            tooltip.addLine(
-                IKey.dynamic(
-                    () -> tr(
-                        "futa_gtnh.space_center.gui.tt.miner",
-                        SpaceCenterMachine.minerEu(tier),
-                        SpaceCenterMachine.minerCycle(tier),
-                        side,
-                        side * side)));
-        } else {
-            int range = SpaceCenterMachine.DRILLER_RANGE_CHUNKS[tier - 1];
-            // 词条是「EU/t · R×R = 面积 · 系数」共 5 个占位符：2.1.0 这里少传了一个 R，
-            // 悬停钻机行就是一次 MissingFormatArgumentException
-            tooltip.addLine(
-                IKey.dynamic(
-                    () -> tr(
-                        "futa_gtnh.space_center.gui.tt.driller",
-                        SpaceCenterMachine.drillerEu(tier),
-                        range,
-                        range,
-                        range * range,
-                        com.futa_gtnh.Config.spaceCenterOilYieldFactor)));
-        }
-    }
-
-    private static String formatFluidName(String planetsRaw, String configRaw) {
-        String[] cfg = configRaw.split(String.valueOf(F));
-        if (configRaw.isEmpty() || cfg.length < 4) return "-";
-        int sel = parseInt(cfg[3]);
-        for (String row : planetRows(planetsRaw)) {
-            String[] f = row.split(String.valueOf(F));
-            if (f.length < 4 || !f[0].equals(cfg[0])) continue;
-            String[] fluids = f[3].isEmpty() ? new String[0] : f[3].split(",");
-            if (fluids.length == 0) return "\u00A78" + tr("futa_gtnh.space_center.gui.no_field");
-            int idx = SpaceCenterMachine.clamp(sel, 0, fluids.length - 1);
-            net.minecraftforge.fluids.Fluid fluid = net.minecraftforge.fluids.FluidRegistry.getFluid(fluids[idx]);
-            String local = fluid != null ? fluid.getLocalizedName(null) : fluids[idx];
-            return cut(local, 20) + (fluids.length > 1 ? " (" + (idx + 1) + "/" + fluids.length + ")" : "");
-        }
-        return "-";
-    }
-
-    /** 运行摘要的一行：星球 类型等级 ×台数 状态。 */
-    private static String formatMachineLine(String raw, int line) {
-        if (raw.isEmpty()) return line == 0 ? tr("futa_gtnh.space_center.gui.no_machine") : "";
-        String[] rows = raw.split(String.valueOf(R));
-        if (line >= MAX_SUMMARY_LINES) return "";
-        if (line == MAX_SUMMARY_LINES - 1 && rows.length > MAX_SUMMARY_LINES) {
-            return "\u00A78" + tr("futa_gtnh.space_center.gui.more_machines", rows.length - (MAX_SUMMARY_LINES - 1));
-        }
-        if (line >= rows.length) return "";
-        String[] f = rows[line].split(",");
-        if (f.length < 5) return "";
-        return planetDisplayName(f[0]) + " "
-            + tr(MACHINE_TYPE_KEYS[parseInt(f[1])])
-            + f[2]
-            + " ×"
-            + f[4]
-            + " "
-            + pauseColor(f[3])
-            + stateName(f[3]);
-    }
-
-    private static String pauseColor(String state) {
-        if ("work".equals(state)) return "\u00A7a";
-        if ("descend".equals(state)) return "\u00A7b";
-        return SpaceCenterMachine.PAUSE_AREA_EXHAUSTED.equals(state) ? "\u00A7c" : "\u00A76";
-    }
-
-    private static String stateName(String state) {
-        String key = "futa_gtnh.space_center.gui.state." + state;
-        String localized = StatCollector.translateToLocal(key);
-        // 没有对应词条的 token（以后新增的原因忘了配 lang）原样显示，别装作「开采中」
-        return localized.equals(key) ? state : localized;
-    }
-
-    /** 材料显示名：按客户端语言解析；解析不到就退回内部名。 */
-    private static String materialDisplayName(String internalName) {
-        IOreMaterial material = IOreMaterial.findMaterial(internalName);
-        if (material == null) return internalName;
-        String localized = material.getLocalizedName();
-        return localized == null || localized.isEmpty() ? internalName : localized;
-    }
-
-    /** 星球显示名：优先本地化 key，回退首字母大写原名。 */
-    static String planetDisplayName(String name) {
-        String key = "futa_gtnh.space_center.planet." + name;
-        String localized = StatCollector.translateToLocal(key);
-        if (localized.equals(key)) {
-            return name.substring(0, 1)
-                .toUpperCase() + name.substring(1);
-        }
-        return localized;
-    }
-
     private static String cut(String text, int maxChars) {
-        return text.length() <= maxChars ? text : text.substring(0, maxChars - 1) + "…";
+        return text.length() <= maxChars ? text : text.substring(0, Math.max(1, maxChars - 1)) + "…";
     }
 
     private static int parseInt(String value) {
+        if (value == null || value.isEmpty()) return 0;
         try {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
             return 0;
+        }
+    }
+
+    private static long parseLong(String value) {
+        if (value == null || value.isEmpty()) return 0L;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return 0L;
         }
     }
 }

@@ -4,105 +4,81 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
+import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.entity.RenderManager;
-import net.minecraft.util.ResourceLocation;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.util.IIcon;
 import net.minecraft.world.World;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import org.lwjgl.opengl.GL11;
 
 import com.futa_gtnh.FutaGtnhMod;
-import com.futa_gtnh.block.BlockSpaceCenterPart;
 import com.futa_gtnh.spacecenter.MTESpaceMiningCenter;
-import com.futa_gtnh.spacecenter.PlanetIconWidget;
 import com.futa_gtnh.spacecenter.SpaceCenterGeometry;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
+import gregtech.api.GregTechAPI;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import gtneioreplugin.plugin.block.ModBlocks;
+import gtneioreplugin.util.DimensionHelper;
+import tectech.thing.casing.TTCasingsContainer;
 
 /**
- * 深空采矿指挥中心的逐帧特效，全部在 {@code RenderWorldLastEvent} 里画，不进区块显示列表：
+ * 深空采矿指挥中心（7×7×8 塔体）的客户端渲染特效（{@code RenderWorldLastEvent}）。
  *
  * <ul>
- * <li><b>星环</b>：每个全息投影核心外面两道倾角相反的轨道，亮头拖着彗尾沿轨道跑——
- * 均匀的环绕自己的轴转是看不出来的，动感的来源是亮度沿轨道流动；</li>
- * <li><b>上行链路</b>：顶盖每根天线射出一道细光并带着错相的上行脉冲，只在机器运行时出现；</li>
- * <li><b>全息星球</b>：从顶盖中心天线张开的投影锥托着一颗缓缓旋转的星球，
- * 显示的是这台机器当前在开采的那一颗（图标槽位由服务端经 GT 的 custom data 同步）。</li>
+ * <li><b>待机态</b>：Y+4 超导线圈镂空环内的微弱青色能流环与中心核微光；</li>
+ * <li><b>运行态</b>：
+ * <ul>
+ * <li>4 根角塔天线（Y+7 顶面）向上射出 7 格上行链路光柱与错相脉冲；</li>
+ * <li>4 个内圈发射节点（Y+6 顶面）斜向聚束至顶盖上空全息球心；</li>
+ * <li>中央垂直等离子导管穿过 Y+4 线圈环直抵全息球；</li>
+ * <li>旋转的 3D GT NEI Ore Plugin 星球方块全息投影（23.5° 倾角 + 2 道反向倾斜卫星彗尾环，
+ * 不支持的维度回退为线框全息八面体）。</li>
+ * </ul>
+ * </li>
  * </ul>
  *
  * <p>
- * <b>坐标系提醒（1.7.10 特有）：</b>世界渲染阶段里模型视图矩阵的原点在相机而不在
- * 世界原点（{@code RenderGlobal} 的 {@code glTranslated(-d3,-d4,-d5)} 与
- * {@code RenderManager.renderEntityStatic} 的手工抵消），所以画世界坐标前必须先
- * {@code glTranslated(-RenderManager.renderPos*)} 搬回世界原点 —— 与
- * {@link LocatorBeamRenderer} 同一条铁律。反过来说，{@code renderPos} 本身就是相机的世界坐标，
- * 朝向相机的缎带（星环每一段）要靠它算宽度方向。
- *
- * <p>
- * <b>锚点不靠同步、靠扫描。</b>客户端的 MTE 没有成型的层数与朝向（{@code mMachine}、
- * {@code height} 都不同步），所以直接摸方块：背向控制器的方向、结构中心那一列
- * （控制器往后 3 格）上的全息柱、顶盖内圈的全息核心环与天线——这套几何在
- * {@link SpaceCenterGeometry}（两端共用的纯逻辑，回归检查拿真实形状核对过），
- * 这里只负责喂 {@code partMeta} 闭包和拿结果。每 {@value #SCAN_INTERVAL} tick
- * 扫一次（一台机器不到一百次方块查询），其余帧只画。
- *
- * <p>
- * <b>性能：</b>加色混合、不写深度、不做光照；星环与全息星球只在 {@value #DETAIL_DISTANCE} 格内画，
- * 天线束到 {@value #SCAN_DISTANCE} 格。扫描或绘制任一异常只报一次。
+ * 性能：每 20 tick 刷新一次可见机械缓存（128 格内算光束、64 格内算全息细节、48 格内极稀疏粒子）；
+ * 其余帧仅绘制少量合批四边面，对帧率影响极低。
  */
 @SideOnly(Side.CLIENT)
 public class SpaceCenterEffects {
-
-    private static final ResourceLocation PLANETS = new ResourceLocation(FutaGtnhMod.MODID, "textures/gui/planets.png");
 
     private static final int SCAN_INTERVAL = 20;
     private static final double SCAN_DISTANCE = 128D;
     private static final double DETAIL_DISTANCE = 64D;
     private static final double PARTICLE_DISTANCE = 48D;
 
-    /** 轨道分段数。 */
     private static final int ORBIT_SEGMENTS = 28;
-    /** 轨道缎带的半宽（方块）。 */
-    private static final double ORBIT_WIDTH = 0.022D;
-    /** 轨道倾角（绕水平轴），环 A 正倾、环 B 反倾。 */
+    private static final double ORBIT_WIDTH = 0.024D;
     private static final double TILT_SIN = Math.sin(Math.toRadians(24D));
     private static final double TILT_COS = Math.cos(Math.toRadians(24D));
 
-    private static final double ANTENNA_BEAM_HEIGHT = 6D;
-    /** 全息星球底边离顶盖上表面的高度。 */
-    private static final double HOLO_HEIGHT = 2.2D;
-    private static final double HOLO_SIZE = 1.5D;
+    private static final double SPIRE_BEAM_HEIGHT = 7.0D;
+    private static final double HOLO_CENTER_OFFSET_Y = 7.75D;
+    private static final double HOLO_CUBE_SIZE = 1.25D;
 
-    /** 出过异常就闭嘴，避免每帧刷日志把游戏卡死。 */
     private static boolean loggedFailure;
 
-    /** 一台指挥中心在客户端的几何锚点。 */
     private static final class Rig {
 
-        final int x, y, z;
+        final SpaceCenterGeometry.Anchors anchors;
         final boolean active;
-        /** 全息星球图标槽位；-1 = 不投影。 */
-        final int iconSlot;
-        /** 结构的水平中心（控制器往后 3 格；世界坐标）；{@link #hasTop} 为 false 时无意义。 */
-        int centerX, centerZ;
-        int topY;
-        boolean hasTop;
-        /** 全息核心：各中间层正中的那一列 + 顶盖内圈的一环。 */
-        final List<int[]> holo = new ArrayList<>();
-        final List<int[]> antennas = new ArrayList<>();
+        final int holoIndex;
         double distanceSq;
 
-        Rig(int x, int y, int z, boolean active, int iconSlot) {
-            this.x = x;
-            this.y = y;
-            this.z = z;
+        Rig(SpaceCenterGeometry.Anchors anchors, boolean active, int holoIndex) {
+            this.anchors = anchors;
             this.active = active;
-            this.iconSlot = iconSlot;
+            this.holoIndex = holoIndex;
         }
     }
 
@@ -115,7 +91,6 @@ public class SpaceCenterEffects {
         if (mc.thePlayer == null || mc.theWorld == null) return;
 
         long tick = mc.theWorld.getTotalWorldTime();
-        // tick 比上次还小说明换了世界（计数器从头开始），缓存必须作废
         if (tick < lastScanTick || tick - lastScanTick >= SCAN_INTERVAL) {
             lastScanTick = tick;
             try {
@@ -134,15 +109,28 @@ public class SpaceCenterEffects {
         }
     }
 
-    // ------------------------------------------------------------------
-    // 扫描：从控制器摸出整台机器的锚点
-    // ------------------------------------------------------------------
-
     private void scan(Minecraft mc) {
         rigs.clear();
+        World world = mc.theWorld;
         double px = mc.thePlayer.posX, py = mc.thePlayer.posY, pz = mc.thePlayer.posZ;
         double scanSq = SCAN_DISTANCE * SCAN_DISTANCE;
-        for (Object o : mc.theWorld.loadedTileEntityList) {
+        SpaceCenterGeometry.BlockPresenceCheck probe = new SpaceCenterGeometry.BlockPresenceCheck() {
+
+            @Override
+            public boolean isEmitterAt(int x, int y, int z) {
+                return TTCasingsContainer.sBlockCasingsTT != null
+                    && world.getBlock(x, y, z) == TTCasingsContainer.sBlockCasingsTT
+                    && world.getBlockMetadata(x, y, z) == 3;
+            }
+
+            @Override
+            public boolean isCoilAt(int x, int y, int z) {
+                return GregTechAPI.sBlockCasings1 != null && world.getBlock(x, y, z) == GregTechAPI.sBlockCasings1
+                    && world.getBlockMetadata(x, y, z) == 15;
+            }
+        };
+
+        for (Object o : world.loadedTileEntityList) {
             if (!(o instanceof IGregTechTileEntity gte)) continue;
             if (!(gte.getMetaTileEntity() instanceof MTESpaceMiningCenter center)) continue;
             double dx = gte.getXCoord() + 0.5D - px;
@@ -151,103 +139,79 @@ public class SpaceCenterEffects {
             double distanceSq = dx * dx + dy * dy + dz * dz;
             if (distanceSq > scanSq) continue;
 
-            Rig rig = scanRig(
-                mc.theWorld,
-                gte.getXCoord(),
-                gte.getYCoord(),
-                gte.getZCoord(),
-                gte.isActive(),
-                center.clientHoloIconSlot());
-            if (rig == null) continue;
+            ForgeDirection back = gte.getFrontFacing()
+                .getOpposite();
+            SpaceCenterGeometry.Anchors anchors = SpaceCenterGeometry
+                .compute(gte.getXCoord(), gte.getYCoord(), gte.getZCoord(), back.offsetX, back.offsetZ);
+            if (!SpaceCenterGeometry.isTowerPresent(anchors, probe)) continue;
+
+            Rig rig = new Rig(anchors, gte.isActive(), center.clientHoloIndex());
             rig.distanceSq = distanceSq;
             rigs.add(rig);
-            if (rig.active && rig.hasTop && distanceSq <= PARTICLE_DISTANCE * PARTICLE_DISTANCE) {
-                spawnParticles(mc.theWorld, rig);
+
+            if (rig.active && distanceSq <= PARTICLE_DISTANCE * PARTICLE_DISTANCE) {
+                spawnParticles(world, rig);
             }
         }
     }
 
-    /**
-     * @return 结构不完整（找不到底座中心的全息柱与顶盖）时 null
-     */
-    private static Rig scanRig(World world, int x, int y, int z, boolean active, int iconSlot) {
-        // 几何全在 SpaceCenterGeometry：从底座找出背向控制器的方向，再顺结构中心那一列
-        // （控制器往后 3 格）往上找全息柱与顶盖——不是在控制器正上方（那一列往上是桁架）
-        SpaceCenterGeometry.Anchors anchors = SpaceCenterGeometry
-            .scan((wx, wy, wz) -> BlockSpaceCenterPart.partMeta(world, wx, wy, wz), x, y, z);
-        if (anchors == null) return null;
-
-        Rig rig = new Rig(x, y, z, active, iconSlot);
-        rig.centerX = anchors.centerX;
-        rig.centerZ = anchors.centerZ;
-        rig.topY = anchors.topY;
-        rig.hasTop = true;
-        rig.holo.addAll(anchors.holo);
-        rig.antennas.addAll(anchors.antennas);
-        return rig;
-    }
-
     private static void spawnParticles(World world, Rig rig) {
         Random random = world.rand;
-        double hx = rig.centerX + 0.5D;
-        double hy = rig.topY + 1D + HOLO_HEIGHT + HOLO_SIZE * 0.5D;
-        double hz = rig.centerZ + 0.5D;
-        // 全息星球周围飘的微光：贴着球面随机冒出来、慢慢上浮
-        for (int i = 0; i < 2; i++) {
+        double hx = rig.anchors.centerX + 0.5D;
+        double hy = rig.anchors.baseY + HOLO_CENTER_OFFSET_Y;
+        double hz = rig.anchors.centerZ + 0.5D;
+
+        if (random.nextInt(2) == 0) {
             double theta = random.nextDouble() * Math.PI * 2.0D;
-            double radius = HOLO_SIZE * 0.42D + random.nextDouble() * 0.18D;
+            double radius = 0.7D + random.nextDouble() * 0.25D;
             world.spawnParticle(
                 "magicCrit",
                 hx + Math.cos(theta) * radius,
-                hy + (random.nextDouble() - 0.5D) * HOLO_SIZE * 0.8D,
+                hy + (random.nextDouble() - 0.5D) * 0.8D,
                 hz + Math.sin(theta) * radius,
                 0.0D,
-                0.02D + random.nextDouble() * 0.03D,
+                0.025D + random.nextDouble() * 0.025D,
                 0.0D);
         }
-        if (!rig.antennas.isEmpty()) {
-            int[] antenna = rig.antennas.get(random.nextInt(rig.antennas.size()));
+        if (!rig.anchors.cornerAntennas.isEmpty()) {
+            int[] spire = rig.anchors.cornerAntennas.get(random.nextInt(rig.anchors.cornerAntennas.size()));
             world.spawnParticle(
                 "portal",
-                antenna[0] + 0.5D,
-                antenna[1] + 1.05D,
-                antenna[2] + 0.5D,
+                spire[0] + 0.5D,
+                spire[1] + 1.05D,
+                spire[2] + 0.5D,
                 0.0D,
-                0.05D + random.nextDouble() * 0.08D,
+                0.06D + random.nextDouble() * 0.06D,
                 0.0D);
         }
     }
-
-    // ------------------------------------------------------------------
-    // 绘制
-    // ------------------------------------------------------------------
 
     private void render() {
         double time = System.currentTimeMillis() / 1000.0D;
         Tessellator tessellator = Tessellator.instance;
 
         GL11.glPushMatrix();
-        // 见类注释：把模型视图矩阵搬回世界原点
         GL11.glTranslated(-RenderManager.renderPosX, -RenderManager.renderPosY, -RenderManager.renderPosZ);
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
 
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glDisable(GL11.GL_LIGHTING);
         GL11.glDisable(GL11.GL_CULL_FACE);
-        // 不关深度测试：光被地形挡住的部分就该看不见，穿墙反而显得廉价
         GL11.glEnable(GL11.GL_BLEND);
-        // 加色混合：叠在星空/方块上会发亮，看起来像「光」而不是塑料带
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
         GL11.glDepthMask(false);
 
         double camX = RenderManager.renderPosX, camY = RenderManager.renderPosY, camZ = RenderManager.renderPosZ;
         double detailSq = DETAIL_DISTANCE * DETAIL_DISTANCE;
+
         for (Rig rig : rigs) {
             boolean near = rig.distanceSq <= detailSq;
-            if (near) drawOrbits(tessellator, rig, time, camX, camY, camZ);
-            if (rig.active && rig.hasTop) {
-                drawUplink(tessellator, rig, time);
-                if (near && rig.iconSlot >= 0) drawHologram(tessellator, rig, time);
+            if (near) drawCoilStandbyRing(tessellator, rig, time, camX, camY, camZ);
+            if (rig.active) {
+                drawActiveBeams(tessellator, rig, time);
+                if (near && rig.holoIndex >= 0) {
+                    drawHologramPlanet(tessellator, rig, time, camX, camY, camZ);
+                }
             }
         }
 
@@ -255,92 +219,52 @@ public class SpaceCenterEffects {
         GL11.glPopMatrix();
     }
 
-    /** 每个全息核心外面两道反向倾斜的轨道；机器停着时只剩很暗的一圈。 */
-    private static void drawOrbits(Tessellator t, Rig rig, double time, double camX, double camY, double camZ) {
-        float base = rig.active ? 0.10F : 0.04F;
-        float comet = rig.active ? 0.80F : 0.28F;
-        // 转速是「圈 / 秒」：环 A 正转，环 B 反转
-        double phaseA = frac(time * 0.42D);
-        double phaseB = frac(-time * 0.33D);
+    /** Y+4 超导线圈孔洞内的待机/运行旋转光环。 */
+    private static void drawCoilStandbyRing(Tessellator t, Rig rig, double time, double camX, double camY,
+        double camZ) {
+        double cx = rig.anchors.centerX + 0.5D;
+        double cy = rig.anchors.baseY + 4.5D;
+        double cz = rig.anchors.centerZ + 0.5D;
+        float base = rig.active ? 0.16F : 0.05F;
+        float comet = rig.active ? 0.85F : 0.25F;
+        double phase = frac(time * 0.45D);
+
         t.startDrawingQuads();
-        for (int[] pos : rig.holo) {
-            double cx = pos[0] + 0.5D, cy = pos[1] + 0.5D, cz = pos[2] + 0.5D;
-            // 环 A：绕 X 轴倾斜（青色）
-            orbit(
-                t,
-                cx,
-                cy,
-                cz,
-                camX,
-                camY,
-                camZ,
-                0.46D,
-                1D,
-                0D,
-                0D,
-                0D,
-                TILT_SIN,
-                TILT_COS,
-                phaseA,
-                base,
-                comet,
-                0.35F,
-                0.90F,
-                1.00F);
-            // 环 B：绕 Z 轴反倾（品红）
-            orbit(
-                t,
-                cx,
-                cy,
-                cz,
-                camX,
-                camY,
-                camZ,
-                0.40D,
-                0D,
-                0D,
-                1D,
-                -TILT_SIN,
-                TILT_COS,
-                0D,
-                phaseB,
-                base,
-                comet,
-                0.80F,
-                0.45F,
-                1.00F);
-        }
+        orbit(t, cx, cy, cz, camX, camY, camZ, 0.72D, 1D, 0D, 0D, 0D, 0D, 1D, phase, base, comet, 0.25F, 0.90F, 1.00F);
         t.draw();
     }
 
-    /** 天线束 + 中央投影锥。 */
-    private static void drawUplink(Tessellator t, Rig rig, double time) {
-        double bx = rig.centerX + 0.5D, by = rig.topY + 1D, bz = rig.centerZ + 0.5D;
-        float breathe = 0.75F + 0.25F * (float) Math.sin(time * 2.2D);
+    /** 4 根角塔上行光柱 + 4 道内圈发射器聚束 + 中央垂直导管。 */
+    private static void drawActiveBeams(Tessellator t, Rig rig, double time) {
+        double hx = rig.anchors.centerX + 0.5D;
+        double hy = rig.anchors.baseY + HOLO_CENTER_OFFSET_Y + Math.sin(time * 1.4D) * 0.08D;
+        double hz = rig.anchors.centerZ + 0.5D;
+        float breathe = 0.75F + 0.25F * (float) Math.sin(time * 2.4D);
+
         t.startDrawingQuads();
 
-        int index = 0;
-        for (int[] antenna : rig.antennas) {
-            double ax = antenna[0] + 0.5D, az = antenna[2] + 0.5D, top = antenna[1] + 1D;
+        // 1) 4 根角部信号塔顶端向上射出细光柱 + 错相上行脉冲
+        int idx = 0;
+        for (int[] spire : rig.anchors.cornerAntennas) {
+            double ax = spire[0] + 0.5D, top = spire[1] + 1.0D, az = spire[2] + 0.5D;
             beam(
                 t,
                 ax,
                 top,
                 az,
                 ax,
-                top + ANTENNA_BEAM_HEIGHT,
+                top + SPIRE_BEAM_HEIGHT,
                 az,
-                0.035D,
-                0.012D,
-                0.45F * breathe,
+                0.045D,
+                0.015D,
+                0.50F * breathe,
                 0F,
-                0.60F,
-                1.00F,
+                0.35F,
+                0.85F,
                 1.00F);
-            // 上行脉冲：各根天线错开相位，像一串错落上行的小包
-            double phase = frac(time * 0.55D + index * 0.38D);
-            double head = phase * ANTENNA_BEAM_HEIGHT;
-            double tail = Math.max(0D, head - 1.4D);
+            double phase = frac(time * 0.65D + idx * 0.25D);
+            double head = phase * SPIRE_BEAM_HEIGHT;
+            double tail = Math.max(0D, head - 1.6D);
             if (head > 0.05D) {
                 beam(
                     t,
@@ -350,83 +274,213 @@ public class SpaceCenterEffects {
                     ax,
                     top + head,
                     az,
-                    0.075D,
-                    0.030D,
-                    0.90F * (float) Math.sin(phase * Math.PI),
+                    0.09D,
+                    0.035D,
+                    0.95F * (float) Math.sin(phase * Math.PI),
                     0F,
-                    0.85F,
-                    1.00F,
+                    0.70F,
+                    0.95F,
                     1.00F);
             }
-            index++;
+            idx++;
         }
 
-        // 投影锥：从顶盖中心张到全息星球
+        // 2) 4 个内圈高级计算机发射节点聚束至中心全息星球
+        for (int[] emitter : rig.anchors.emitters) {
+            double ex = emitter[0] + 0.5D, ey = emitter[1] + 1.0D, ez = emitter[2] + 0.5D;
+            beam(t, ex, ey, ez, hx, hy, hz, 0.038D, 0.018D, 0.55F * breathe, 0.25F, 0.30F, 0.90F, 1.00F);
+        }
+
+        // 3) 中央等离子导束（Y+4.2 → 全息球心）
         beam(
             t,
-            bx,
-            by,
-            bz,
-            bx,
-            by + HOLO_HEIGHT + HOLO_SIZE * 0.5D,
-            bz,
-            0.10D,
-            HOLO_SIZE * 0.42D,
-            0.30F * breathe,
-            0.03F,
-            0.35F,
-            0.85F,
+            hx,
+            rig.anchors.baseY + 4.2D,
+            hz,
+            hx,
+            hy,
+            hz,
+            0.09D,
+            0.03D,
+            0.42F * breathe,
+            0.12F,
+            0.20F,
+            0.80F,
             1.00F);
-        // 底座光环
-        annulus(t, bx, by + 0.02D, bz, 0.16D, 0.46D, 0.16D + 0.10D * breathe, 0.40F, 0.90F, 1.00F);
+        annulus(t, hx, rig.anchors.baseY + 4.98D, hz, 0.20D, 0.52D, 0.22F + 0.12F * breathe, 0.35F, 0.92F, 1.00F);
+
         t.draw();
     }
 
-    /** 全息星球：两片互成 90° 的贴图绕竖轴转 + 一条上扫的亮带。 */
-    private static void drawHologram(Tessellator t, Rig rig, double time) {
-        Minecraft mc = Minecraft.getMinecraft();
-        double bob = Math.sin(time * 1.1D) * 0.08D;
-        double cx = rig.centerX + 0.5D;
-        double cy = rig.topY + 1D + HOLO_HEIGHT + HOLO_SIZE * 0.5D + bob;
-        double cz = rig.centerZ + 0.5D;
-        // 轻微闪烁：两个不成倍数的正弦叠加，看着不机械
-        float flicker = 0.74F + 0.09F * (float) Math.sin(time * 17.3D) + 0.05F * (float) Math.sin(time * 5.1D);
-        double angle = time * 0.9D;
-        double half = HOLO_SIZE * 0.5D;
-        double dx = Math.cos(angle) * half, dz = Math.sin(angle) * half;
+    /** 旋转的 3D GT NEI Ore Plugin 星球方块全息投影 + 双反向轨道环。 */
+    private static void drawHologramPlanet(Tessellator t, Rig rig, double time, double camX, double camY, double camZ) {
+        double bob = Math.sin(time * 1.4D) * 0.08D;
+        double cx = rig.anchors.centerX + 0.5D;
+        double cy = rig.anchors.baseY + HOLO_CENTER_OFFSET_Y + bob;
+        double cz = rig.anchors.centerZ + 0.5D;
 
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
-        mc.getTextureManager()
-            .bindTexture(PLANETS);
-
-        int cell = PlanetIconWidget.CELL;
-        double texelU = 1.0D / (PlanetIconWidget.COLS * cell);
-        double texelV = 1.0D / (PlanetIconWidget.ROWS * cell);
-        int col = rig.iconSlot % PlanetIconWidget.COLS, row = rig.iconSlot / PlanetIconWidget.COLS;
-        // 内缩半个像素：图集按线性/最近邻采样时，贴边的 UV 会把隔壁那颗星球的颜色渗进来
-        float u0 = (float) ((col * cell + 0.5D) * texelU), u1 = (float) ((col * cell + cell - 0.5D) * texelU);
-        float v0 = (float) ((row * cell + 0.5D) * texelV), v1 = (float) ((row * cell + cell - 0.5D) * texelV);
-
+        // 1) 两条反向倾斜卫星轨道环（青/品红彗尾）
+        float base = 0.14F;
+        float comet = 0.85F;
+        double phaseA = frac(time * 0.45D);
+        double phaseB = frac(-time * 0.36D);
         t.startDrawingQuads();
-        planetSheet(t, cx, cy, cz, dx, dz, half, u0, v0, u1, v1, flicker);
-        planetSheet(t, cx, cy, cz, -dz, dx, half, u0, v0, u1, v1, flicker);
+        orbit(
+            t,
+            cx,
+            cy,
+            cz,
+            camX,
+            camY,
+            camZ,
+            1.15D,
+            1D,
+            0D,
+            0D,
+            0D,
+            TILT_SIN,
+            TILT_COS,
+            phaseA,
+            base,
+            comet,
+            0.35F,
+            0.92F,
+            1.00F);
+        orbit(
+            t,
+            cx,
+            cy,
+            cz,
+            camX,
+            camY,
+            camZ,
+            1.02D,
+            0D,
+            0D,
+            1D,
+            -TILT_SIN,
+            TILT_COS,
+            0D,
+            phaseB,
+            base,
+            comet,
+            0.75F,
+            0.45F,
+            1.00F);
+        t.draw();
+
+        // 2) 3D 星球方块（优先使用 GT NEI Ore Plugin 的 BlockDimensionDisplay 贴图）
+        Block planetBlock = resolveDimensionBlock(rig.holoIndex);
+        if (planetBlock != null) {
+            drawTexturedPlanetCube(t, planetBlock, cx, cy, cz, time);
+        } else {
+            drawFallbackWireCube(t, cx, cy, cz, time);
+        }
+    }
+
+    private static Block resolveDimensionBlock(int holoIndex) {
+        if (holoIndex < 0 || holoIndex >= MTESpaceMiningCenter.HOLO_FALLBACK_SLOT) return null;
+        DimensionHelper.Dimension dim = DimensionHelper.getByIndex(holoIndex);
+        if (dim == null || dim.abbr() == null) return null;
+        return ModBlocks.getBlock(dim.abbr());
+    }
+
+    private static void drawTexturedPlanetCube(Tessellator t, Block block, double cx, double cy, double cz,
+        double time) {
+        Minecraft.getMinecraft()
+            .getTextureManager()
+            .bindTexture(TextureMap.locationBlocksTexture);
+
+        GL11.glPushMatrix();
+        GL11.glTranslated(cx, cy, cz);
+        GL11.glRotated(time * 32.0D, 0D, 1D, 0D);
+        GL11.glRotated(23.5D, 1D, 0D, 0D);
+
+        // 保留星球表面质感同时带轻微全息半透明与脉冲微光
+        float flicker = 0.80F + 0.08F * (float) Math.sin(time * 6.2D);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+
+        double h = HOLO_CUBE_SIZE * 0.5D;
+        t.startDrawingQuads();
+        t.setColorRGBA_F(0.85F, 0.96F, 1.00F, flicker);
+
+        // 0=-Y, 1=+Y, 2=-Z, 3=+Z, 4=-X, 5=+X
+        addCubeFace(t, block.getIcon(0, 0), -h, -h, -h, h, -h, -h, h, -h, h, -h, -h, h);
+        addCubeFace(t, block.getIcon(1, 0), -h, h, h, h, h, h, h, h, -h, -h, h, -h);
+        addCubeFace(t, block.getIcon(2, 0), h, -h, -h, -h, -h, -h, -h, h, -h, h, h, -h);
+        addCubeFace(t, block.getIcon(3, 0), -h, -h, h, h, -h, h, h, h, h, -h, h, h);
+        addCubeFace(t, block.getIcon(4, 0), -h, -h, -h, -h, -h, h, -h, h, h, -h, h, -h);
+        addCubeFace(t, block.getIcon(5, 0), h, -h, h, h, -h, -h, h, h, -h, h, h, h);
+
         t.draw();
         GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
+        GL11.glPopMatrix();
+    }
 
-        // 扫描亮带：一条细亮的横线从下往上扫过星球
-        double sweepY = cy - half + frac(time * 0.45D) * HOLO_SIZE;
-        double band = HOLO_SIZE * 0.55D;
+    private static void addCubeFace(Tessellator t, IIcon icon, double x0, double y0, double z0, double x1, double y1,
+        double z1, double x2, double y2, double z2, double x3, double y3, double z3) {
+        if (icon == null) return;
+        float u0 = icon.getMinU(), v0 = icon.getMinV();
+        float u1 = icon.getMaxU(), v1 = icon.getMaxV();
+        t.setTextureUV(u0, v1);
+        t.addVertex(x0, y0, z0);
+        t.setTextureUV(u1, v1);
+        t.addVertex(x1, y1, z1);
+        t.setTextureUV(u1, v0);
+        t.addVertex(x2, y2, z2);
+        t.setTextureUV(u0, v0);
+        t.addVertex(x3, y3, z3);
+    }
+
+    private static void drawFallbackWireCube(Tessellator t, double cx, double cy, double cz, double time) {
+        GL11.glPushMatrix();
+        GL11.glTranslated(cx, cy, cz);
+        GL11.glRotated(time * 36.0D, 0D, 1D, 0D);
+        GL11.glRotated(23.5D, 1D, 0D, 0D);
+
+        double h = HOLO_CUBE_SIZE * 0.45D;
         t.startDrawingQuads();
-        sheet(t, cx, sweepY, cz, dx / half * band, dz / half * band, 0.016D, 0.70F, 0.95F, 1.00F, 0.55F);
-        sheet(t, cx, sweepY, cz, -dz / half * band, dx / half * band, 0.016D, 0.70F, 0.95F, 1.00F, 0.55F);
+        t.setColorRGBA_F(0.35F, 0.90F, 1.00F, 0.45F);
+        // 6 translucent holo faces
+        t.addVertex(-h, -h, h);
+        t.addVertex(h, -h, h);
+        t.addVertex(h, h, h);
+        t.addVertex(-h, h, h);
+
+        t.addVertex(h, -h, -h);
+        t.addVertex(-h, -h, -h);
+        t.addVertex(-h, h, -h);
+        t.addVertex(h, h, -h);
+
+        t.addVertex(-h, -h, -h);
+        t.addVertex(-h, -h, h);
+        t.addVertex(-h, h, h);
+        t.addVertex(-h, h, -h);
+
+        t.addVertex(h, -h, h);
+        t.addVertex(h, -h, -h);
+        t.addVertex(h, h, -h);
+        t.addVertex(h, h, h);
+
+        t.addVertex(-h, h, h);
+        t.addVertex(h, h, h);
+        t.addVertex(h, h, -h);
+        t.addVertex(-h, h, -h);
+
+        t.addVertex(-h, -h, -h);
+        t.addVertex(h, -h, -h);
+        t.addVertex(h, -h, h);
+        t.addVertex(-h, -h, h);
         t.draw();
+        GL11.glPopMatrix();
     }
 
     // ------------------------------------------------------------------
     // 图元
     // ------------------------------------------------------------------
 
-    /** 一圈轨道：亮头 + 三次方衰减的彗尾，每一段都是朝向相机的缎带（侧对时不会缩成一条缝）。 */
     private static void orbit(Tessellator t, double cx, double cy, double cz, double camX, double camY, double camZ,
         double radius, double e1x, double e1y, double e1z, double e2x, double e2y, double e2z, double phase, float base,
         float comet, float r, float g, float b) {
@@ -453,10 +507,9 @@ public class SpaceCenterEffects {
         float a0, float a1, double camX, double camY, double camZ, float r, float g, float b) {
         double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
         double vx = camX - (x0 + x1) * 0.5D, vy = camY - (y0 + y1) * 0.5D, vz = camZ - (z0 + z1) * 0.5D;
-        // 宽度方向 = 线段方向 × 视线方向：同时垂直于两者，缎带永远正对相机
         double wx = dy * vz - dz * vy, wy = dz * vx - dx * vz, wz = dx * vy - dy * vx;
         double length = Math.sqrt(wx * wx + wy * wy + wz * wz);
-        if (length < 1.0E-6D) return; // 正对着这一小段看，宽度方向退化，跳过
+        if (length < 1.0E-6D) return;
         double k = ORBIT_WIDTH / length;
         wx *= k;
         wy *= k;
@@ -470,7 +523,6 @@ public class SpaceCenterEffects {
         t.addVertex(x1 - wx, y1 - wy, z1 - wz);
     }
 
-    /** 竖直光束：两片互相垂直的缎带（单片侧对时会缩成一条缝），两端宽度与透明度可以不同。 */
     private static void beam(Tessellator t, double x0, double y0, double z0, double x1, double y1, double z1, double w0,
         double w1, float a0, float a1, float r, float g, float b) {
         ribbon(t, x0, y0, z0, x1, y1, z1, w0, w1, true, a0, a1, r, g, b);
@@ -489,7 +541,6 @@ public class SpaceCenterEffects {
         t.addVertex(x1 - bx, y1, z1 - bz);
     }
 
-    /** 水平的发光圆环（投影底座的光晕）。 */
     private static void annulus(Tessellator t, double cx, double y, double cz, double inner, double outer, double alpha,
         float r, float g, float b) {
         for (int i = 0; i < ORBIT_SEGMENTS; i++) {
@@ -502,31 +553,6 @@ public class SpaceCenterEffects {
             t.addVertex(cx + Math.cos(a1) * outer, y, cz + Math.sin(a1) * outer);
             t.addVertex(cx + Math.cos(a0) * outer, y, cz + Math.sin(a0) * outer);
         }
-    }
-
-    /** 贴图的一张竖片：以 (dx,dz) 为半宽方向、以 half 为半高。 */
-    private static void planetSheet(Tessellator t, double cx, double cy, double cz, double dx, double dz, double half,
-        float u0, float v0, float u1, float v1, float alpha) {
-        // 略带青色：保留星球本色的同时有一点「投影」的冷调
-        t.setColorRGBA_F(0.80F, 0.96F, 1.00F, alpha);
-        t.setTextureUV(u0, v1);
-        t.addVertex(cx - dx, cy - half, cz - dz);
-        t.setTextureUV(u1, v1);
-        t.addVertex(cx + dx, cy - half, cz + dz);
-        t.setTextureUV(u1, v0);
-        t.addVertex(cx + dx, cy + half, cz + dz);
-        t.setTextureUV(u0, v0);
-        t.addVertex(cx - dx, cy + half, cz - dz);
-    }
-
-    /** 不贴图的竖片（扫描亮带）。 */
-    private static void sheet(Tessellator t, double cx, double cy, double cz, double dx, double dz, double half,
-        float r, float g, float b, float alpha) {
-        t.setColorRGBA_F(r, g, b, alpha);
-        t.addVertex(cx - dx, cy - half, cz - dz);
-        t.addVertex(cx + dx, cy - half, cz + dz);
-        t.addVertex(cx + dx, cy + half, cz + dz);
-        t.addVertex(cx - dx, cy + half, cz - dz);
     }
 
     private static double frac(double value) {

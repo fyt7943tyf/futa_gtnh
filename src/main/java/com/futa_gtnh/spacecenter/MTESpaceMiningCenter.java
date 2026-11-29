@@ -2,10 +2,8 @@ package com.futa_gtnh.spacecenter;
 
 import static com.futa_gtnh.spacecenter.SpaceCenterStructure.DEPTH_OFFSET;
 import static com.futa_gtnh.spacecenter.SpaceCenterStructure.HORIZONTAL_OFFSET;
-import static com.futa_gtnh.spacecenter.SpaceCenterStructure.PIECE_BASE;
-import static com.futa_gtnh.spacecenter.SpaceCenterStructure.PIECE_LAYER;
-import static com.futa_gtnh.spacecenter.SpaceCenterStructure.PIECE_TOP;
-import static com.gtnewhorizon.structurelib.structure.StructureUtility.ofBlock;
+import static com.futa_gtnh.spacecenter.SpaceCenterStructure.PIECE_MAIN;
+import static com.futa_gtnh.spacecenter.SpaceCenterStructure.VERTICAL_OFFSET;
 import static gregtech.api.enums.HatchElement.Energy;
 import static gregtech.api.enums.HatchElement.ExoticEnergy;
 import static gregtech.api.enums.HatchElement.InputBus;
@@ -13,6 +11,11 @@ import static gregtech.api.enums.HatchElement.InputHatch;
 import static gregtech.api.enums.HatchElement.Maintenance;
 import static gregtech.api.enums.HatchElement.OutputBus;
 import static gregtech.api.enums.HatchElement.OutputHatch;
+import static gregtech.api.enums.Textures.BlockIcons.OVERLAY_FRONT_ORE_DRILL;
+import static gregtech.api.enums.Textures.BlockIcons.OVERLAY_FRONT_ORE_DRILL_ACTIVE;
+import static gregtech.api.enums.Textures.BlockIcons.OVERLAY_FRONT_ORE_DRILL_ACTIVE_GLOW;
+import static gregtech.api.enums.Textures.BlockIcons.OVERLAY_FRONT_ORE_DRILL_GLOW;
+import static gregtech.api.enums.Textures.BlockIcons.getCasingTextureForId;
 import static gregtech.api.util.GTStructureUtility.buildHatchAdder;
 
 import java.util.ArrayList;
@@ -22,10 +25,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 
+import net.minecraft.entity.item.EntityItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.util.StatCollector;
+import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
@@ -33,17 +38,17 @@ import net.minecraftforge.fluids.FluidStack;
 import org.jetbrains.annotations.NotNull;
 
 import com.futa_gtnh.Config;
-import com.futa_gtnh.block.BlockSpaceCenterPart;
 import com.futa_gtnh.spacecenter.SpaceCenterMachine.OreChunk;
 import com.gtnewhorizon.structurelib.alignment.constructable.ISurvivalConstructable;
 import com.gtnewhorizon.structurelib.structure.IStructureDefinition;
 import com.gtnewhorizon.structurelib.structure.ISurvivalBuildEnvironment;
+import com.gtnewhorizon.structurelib.structure.StructureUtility;
 
 import gregtech.api.casing.Casings;
+import gregtech.api.enums.ItemList;
 import gregtech.api.enums.Materials;
 import gregtech.api.enums.OrePrefixes;
 import gregtech.api.enums.SoundResource;
-import gregtech.api.interfaces.IIconContainer;
 import gregtech.api.interfaces.IOreMaterial;
 import gregtech.api.interfaces.ITexture;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -60,45 +65,40 @@ import gregtech.api.render.TextureFactory;
 import gregtech.api.structure.error.StructureError;
 import gregtech.api.util.GTModHandler;
 import gregtech.api.util.GTRecipe;
+import gregtech.api.util.GTStructureUtility;
 import gregtech.api.util.GTUtility;
 import gregtech.api.util.MultiblockTooltipBuilder;
 import gregtech.common.gui.modularui.multiblock.base.MTEMultiBlockBaseGui;
-import gregtech.common.misc.GTStructureChannels;
 
 /**
- * 「深空采矿指挥中心」：7x7xN（2..9 层）多方块。塞入 X 级火箭后，按星球远程配置虚拟的
- * 1-4 级采矿场与流体钻机：矿机用 {@link VirtualVeinSim} 确定性复现真实矿脉、钻机用
- * {@link VirtualOilField} 复现油田上界产量（×配置系数固定产出）。不可超频，总功率 = 全部
- * 启用虚拟机之和；运行时每台每秒消耗润滑油（默认 1000mB）。
+ * 「深空采矿指挥中心」：7×7×8 GT 原生多方块塔。
  *
  * <p>
- * 结构（7x7 底座 + 可叠加层 + 顶盖，模板 {@code MTEMegaDistillationTower}）：
- * <ul>
- * <li>底座：采掘桁架地板，控制器在前缘正中，边缘可贴输入总线/输入仓/输出总线/输出仓/维护/能源仓；</li>
- * <li>中间层：桁架边框 + 中央全息投影核心柱；</li>
- * <li>顶盖：桁架边框 + 内圈的全息核心环 + 正中与外围一圈的信号天线阵列。</li>
- * </ul>
- * 整体随控制器朝向旋转：{@code '~'} 在深度第 0 行（最前排），结构朝控制器背面延伸。
- * 形状、字符含义与装配都在 {@link SpaceCenterStructure}（那边有数组约定与偏移量的说明）。
- *
- * <p>
- * 机位容量 = {@code baseCapacity + (height-2) * capacityPerLayer}（默认 8/层，9 层 64 台）。
- * 控制器槽（GUI 槽位 1）放火箭物品（Galacticraft {@code ItemTier{N}Rocket} 系）。
+ * 玩法流程：
+ * <ol>
+ * <li>向输入总线放入 1-4 级实体采矿场（{@code OreDrill1..4}）与流体钻机（{@code OilDrill1..4}），
+ * 在 GUI 点击「导入机器」收入内部仓库；空闲机器可随时「导出空闲」安全退回输出总线；</li>
+ * <li>在控制槽放入 Galacticraft X 级火箭作为星域通行证（不消耗）；</li>
+ * <li>在星球列表选中星球、按星球配置已入库机器的部署台数与目标油田；</li>
+ * <li>以所有可运行虚拟机的默认功耗之和运行（不可超频），每台每秒消耗润滑油（默认 1000mB），
+ * 矿机按不重叠 18×18 螺旋扇区向外推进（首次下潜 64 根管道，之后不重复烧管道），
+ * 钻机按当地油田上界产量×配置系数（默认 ×0.8）固定产出。</li>
+ * </ol>
  */
 public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMiningCenter>
     implements ISurvivalConstructable, MachineHost {
 
-    /** 层数硬上限（形状与 tooltip 都按它写）。 */
-    private static final int MAX_HEIGHT = 9;
+    /** 全息同步特殊包：星球不在 DimensionHelper 图标表里时退回纯线框全息球。 */
+    public static final byte HOLO_FALLBACK_SLOT = 126;
+
+    /** 实体采矿机 ItemList 模板（下标 0..3 = T1..T4）。 */
+    public static final ItemList[] MINER_ITEMS = { ItemList.OreDrill1, ItemList.OreDrill2, ItemList.OreDrill3,
+        ItemList.OreDrill4 };
+    /** 实体流体钻机 ItemList 模板（下标 0..3 = T1..T4）。 */
+    public static final ItemList[] DRILLER_ITEMS = { ItemList.OilDrill1, ItemList.OilDrill2, ItemList.OilDrill3,
+        ItemList.OilDrill4 };
 
     private static IStructureDefinition<MTESpaceMiningCenter> structureDefinition;
-
-    private static final IIconContainer FRONT_OVERLAY = gregtech.client.iconContainers.blocks.GTCustomBlockIconContainer
-        .create("futa_gtnh", "space_center_front");
-    private static final IIconContainer FRONT_OVERLAY_ACTIVE = gregtech.client.iconContainers.blocks.GTCustomBlockIconContainer
-        .create("futa_gtnh", "space_center_front_active");
-    private static final IIconContainer CASING_ICON = gregtech.client.iconContainers.blocks.GTCustomBlockIconContainer
-        .create("futa_gtnh", "space_center_truss");
 
     /** 采矿管道（IC2 管道，与真实钻机同款判定）。 */
     private static final ItemStack MINING_PIPE = GTModHandler.getIC2Item("miningPipe", 0);
@@ -116,9 +116,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     // 状态
     // ------------------------------------------------------------------
 
-    /** 结构高度（总层数，2..9）。 */
-    private int height = 2;
-
     /** 每星球配置：8 个计数（矿机1-4、钻机1-4）+ 钻机所选油田。 */
     public static final class PlanetConfig {
 
@@ -135,6 +132,13 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         }
     }
 
+    /** 内部仓库存储的实体采矿机台数（下标 0..3 = T1..T4）。 */
+    private final int[] storedMiners = new int[4];
+    /** 内部仓库存储的实体流体钻机台数（下标 0..3 = T1..T4）。 */
+    private final int[] storedDrillers = new int[4];
+    /** 每星球下一个未占用的 18×18 螺旋扇区编号。 */
+    private final Map<String, Integer> planetNextSector = new HashMap<>();
+
     /** planet dimName -> config。 */
     private final Map<String, PlanetConfig> planetConfigs = new HashMap<>();
     /** 运行中的虚拟机器（与配置保持同步）。 */
@@ -148,10 +152,10 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
 
     /** 全息投影轮播计数（每批次 +1）。 */
     private int holoBatch;
-    /** 同步给客户端的全息图标包：0 = 不显示，其余 = 图标槽位 + 1。 */
+    /** 同步给客户端的全息包：0 = 不显示，1..126 = DimensionHelper 下标 + 1，127 = 线框兜底。 */
     private byte holoPacket;
-    /** 客户端收到的全息图标槽位（-1 = 不显示）。 */
-    private byte clientHoloIconSlot = -1;
+    /** 客户端收到的 DimensionHelper 下标（-1 = 不显示；126 = 线框兜底）。 */
+    private int clientHoloIndex = -1;
 
     public MTESpaceMiningCenter(int aID, String aName, String aNameRegional) {
         super(aID, aName, aNameRegional);
@@ -167,7 +171,7 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     }
 
     // ------------------------------------------------------------------
-    // 结构
+    // 结构（7×7×8 GT 原生方块）
     // ------------------------------------------------------------------
 
     @Override
@@ -178,134 +182,216 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         return structureDefinition;
     }
 
-    /**
-     * 结构里的每一种元素具体是什么。形状里会出现哪些字符由 {@link SpaceCenterStructure} 决定，
-     * 这里只管「每一种都得给出实现」——漏一种，装配时就会明确报出是哪一种。
-     */
     private static com.gtnewhorizon.structurelib.structure.IStructureElement<MTESpaceMiningCenter> structureElement(
         SpaceCenterStructure.Kind kind) {
         switch (kind) {
-            case TRUSS:
-                return lazyOfTruss();
-            case HOLO_CORE:
-                return lazyOfHolo();
-            case ANTENNA:
-                return lazyOfAntenna();
-            // 中间层的内部必须留空。这一条在 2.1.0 里是缺的：StructureLib 要求形状里的每个字符都有元素，
-            // 于是结构定义一装配就抛 Missing Structure Element bindings，成型检查和 NEI 的多方块预览都会崩
-            case AIR:
-                return com.gtnewhorizon.structurelib.structure.StructureUtility.isAir();
-            case HATCH_OR_TRUSS:
+            case CASING:
+                return Casings.MiningOsmiridiumCasing.asElement();
+            case HATCH_OR_CASING:
                 return buildHatchAdder(MTESpaceMiningCenter.class)
                     .atLeast(Maintenance, InputBus, InputHatch, OutputBus, OutputHatch, Energy.or(ExoticEnergy))
-                    .casingIndex(Casings.SolidSteelMachineCasing.textureId)
+                    .casingIndex(Casings.MiningOsmiridiumCasing.textureId)
                     .hint(1)
-                    .buildAndChain(lazyOfTruss());
+                    .buildAndChain(Casings.MiningOsmiridiumCasing.asElement());
+            case COMPUTER:
+                return Casings.ComputerCasing.asElement();
+            case ADV_COMPUTER:
+                return Casings.AdvancedComputerCasing.asElement();
+            case COIL:
+                return Casings.SuperconductingCoilBlock.asElement();
+            case GLASS:
+                return Casings.BorosilicateGlassAny.asElement();
+            case FRAME:
+                return GTStructureUtility.ofFrame(Materials.Osmiridium);
+            case AIR:
+                return StructureUtility.isAir();
             default:
                 return null;
         }
     }
 
-    private static com.gtnewhorizon.structurelib.structure.IStructureElement<MTESpaceMiningCenter> lazyOfTruss() {
-        return com.gtnewhorizon.structurelib.structure.StructureUtility
-            .lazy(t -> ofBlock(SpaceCenterRegistration.partBlock(), BlockSpaceCenterPart.META_TRUSS));
-    }
-
-    private static com.gtnewhorizon.structurelib.structure.IStructureElement<MTESpaceMiningCenter> lazyOfHolo() {
-        return com.gtnewhorizon.structurelib.structure.StructureUtility
-            .lazy(t -> ofBlock(SpaceCenterRegistration.partBlock(), BlockSpaceCenterPart.META_HOLO_CORE));
-    }
-
-    private static com.gtnewhorizon.structurelib.structure.IStructureElement<MTESpaceMiningCenter> lazyOfAntenna() {
-        return com.gtnewhorizon.structurelib.structure.StructureUtility
-            .lazy(t -> ofBlock(SpaceCenterRegistration.partBlock(), BlockSpaceCenterPart.META_ANTENNA));
-    }
-
     @Override
     public void construct(ItemStack stackSize, boolean hintsOnly) {
-        // total = 总层数：1 层底座 + (total-2) 层中间层 + 1 层顶盖
-        int total = GTStructureChannels.STRUCTURE_HEIGHT.getValueClamped(stackSize, minHeight(), maxHeight());
-        buildPiece(PIECE_BASE, stackSize, hintsOnly, HORIZONTAL_OFFSET, 0, DEPTH_OFFSET);
-        for (int layer = 1; layer <= total - 2; layer++) {
-            buildPiece(PIECE_LAYER, stackSize, hintsOnly, HORIZONTAL_OFFSET, layer, DEPTH_OFFSET);
-        }
-        buildPiece(PIECE_TOP, stackSize, hintsOnly, HORIZONTAL_OFFSET, total - 1, DEPTH_OFFSET);
+        buildPiece(PIECE_MAIN, stackSize, hintsOnly, HORIZONTAL_OFFSET, VERTICAL_OFFSET, DEPTH_OFFSET);
     }
 
     @Override
     public int survivalConstruct(ItemStack stackSize, int elementBudget, ISurvivalBuildEnvironment env) {
         if (this.mMachine) return -1;
-        int realBudget = Math.max(elementBudget, 200);
-        int total = GTStructureChannels.STRUCTURE_HEIGHT.getValueClamped(stackSize, minHeight(), maxHeight());
-        int built = survivalBuildPiece(
-            PIECE_BASE,
-            stackSize,
-            HORIZONTAL_OFFSET,
-            0,
-            DEPTH_OFFSET,
-            realBudget,
-            env,
-            false);
-        if (built >= 0) return built;
-        for (int layer = 1; layer <= total - 2; layer++) {
-            built = survivalBuildPiece(
-                PIECE_LAYER,
-                stackSize,
-                HORIZONTAL_OFFSET,
-                layer,
-                DEPTH_OFFSET,
-                realBudget,
-                env,
-                false);
-            if (built >= 0) return built;
-        }
         return survivalBuildPiece(
-            PIECE_TOP,
+            PIECE_MAIN,
             stackSize,
             HORIZONTAL_OFFSET,
-            total - 1,
+            VERTICAL_OFFSET,
             DEPTH_OFFSET,
-            realBudget,
+            Math.max(elementBudget, 500),
             env,
             false);
     }
 
-    /**
-     * 结构 = 底座（1 层）+ 若干中间层 + 顶盖（1 层），{@link #height} 是<b>总层数</b>。
-     * 逐层的判定逻辑在 {@link SpaceCenterMachine#resolveHeight}（纯逻辑，有回归检查）。
-     */
     @Override
     public void checkMachine(IGregTechTileEntity aBaseMetaTileEntity, ItemStack aStack, List<StructureError> errors) {
-        height = minHeight();
-        if (!checkPiece(PIECE_BASE, HORIZONTAL_OFFSET, 0, DEPTH_OFFSET, errors)) return;
-        int resolved = SpaceCenterMachine.resolveHeight(
-            minHeight(),
-            maxHeight(),
-            // 没到上限时这一格还有可能是中间层，顶盖探测失败不算错；最上面一格的顶盖是硬性要求，要报错
-            n -> checkPiece(PIECE_TOP, HORIZONTAL_OFFSET, n, DEPTH_OFFSET, n == maxHeight() - 1 ? errors : null),
-            n -> checkPiece(PIECE_LAYER, HORIZONTAL_OFFSET, n, DEPTH_OFFSET, errors));
-        if (resolved < 0) return;
-        height = resolved;
+        if (!checkPiece(PIECE_MAIN, HORIZONTAL_OFFSET, VERTICAL_OFFSET, DEPTH_OFFSET, errors)) return;
         checkHasAnyEnergy(errors);
         checkOneMaintenanceHatch(errors);
     }
 
-    private int minHeight() {
-        return SpaceCenterMachine.clamp(Config.spaceCenterMinHeight, 2, MAX_HEIGHT);
-    }
-
-    private int maxHeight() {
-        return SpaceCenterMachine.clamp(Config.spaceCenterMaxHeight, minHeight(), MAX_HEIGHT);
-    }
-
-    /** 机位容量 = 基础 + 每层加成。 */
-    public int capacity() {
-        return Math.max(0, Config.spaceCenterBaseCapacity + (height - 2) * Config.spaceCenterCapacityPerLayer);
-    }
-
     // ------------------------------------------------------------------
-    // 配置与虚拟机管理
+    // 实体机器仓库（导入 / 导出 / 破坏掉落）与虚拟机配置
     // ------------------------------------------------------------------
+
+    public int storedCount(boolean isMiner, int tier) {
+        int idx = SpaceCenterMachine.clamp(tier, 1, 4) - 1;
+        return isMiner ? storedMiners[idx] : storedDrillers[idx];
+    }
+
+    public int deployedCount(boolean isMiner, int tier) {
+        int idx = SpaceCenterMachine.clamp(tier, 1, 4) - 1;
+        int sum = 0;
+        for (PlanetConfig config : planetConfigs.values()) {
+            sum += isMiner ? config.miners[idx] : config.drillers[idx];
+        }
+        return sum;
+    }
+
+    public int availableCount(boolean isMiner, int tier) {
+        return Math.max(0, storedCount(isMiner, tier) - deployedCount(isMiner, tier));
+    }
+
+    public int totalStored() {
+        int sum = 0;
+        for (int i = 0; i < 4; i++) sum += storedMiners[i] + storedDrillers[i];
+        return sum;
+    }
+
+    public int totalDeployed() {
+        int sum = 0;
+        for (PlanetConfig config : planetConfigs.values()) sum += config.total();
+        return sum;
+    }
+
+    public int totalAvailable(boolean isMiner) {
+        int sum = 0;
+        for (int tier = 1; tier <= 4; tier++) sum += availableCount(isMiner, tier);
+        return sum;
+    }
+
+    /** 从输入总线抽入 {@code OreDrill1..4} / {@code OilDrill1..4} 进内部仓库，返回本次导入台数。 */
+    public int importMachinesFromInputBus() {
+        IGregTechTileEntity base = getBaseMetaTileEntity();
+        if (base == null || !base.isServerSide()) return 0;
+        int limit = Math.max(8, Config.spaceCenterMaxMachines);
+        int imported = 0;
+
+        startRecipeProcessing();
+        try {
+            ArrayList<ItemStack> inputs = getStoredInputs();
+            for (ItemStack stack : inputs) {
+                if (stack == null || stack.stackSize <= 0) continue;
+                int matchIdx = matchMachineTemplate(stack);
+                if (matchIdx < 0) continue;
+                boolean isMiner = matchIdx < 4;
+                int tierIdx = matchIdx % 4;
+
+                int count = stack.stackSize;
+                for (int i = 0; i < count; i++) {
+                    if (totalStored() >= limit) break;
+                    if (!depleteInput(GTUtility.copyAmount(1, stack))) break;
+                    if (isMiner) storedMiners[tierIdx]++;
+                    else storedDrillers[tierIdx]++;
+                    imported++;
+                }
+                if (totalStored() >= limit) break;
+            }
+        } finally {
+            endRecipeProcessing();
+        }
+        if (imported > 0) markDirty();
+        return imported;
+    }
+
+    private static int matchMachineTemplate(ItemStack stack) {
+        for (int i = 0; i < 4; i++) {
+            if (MINER_ITEMS[i].isStackEqual(stack, false, true)) return i;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (DRILLER_ITEMS[i].isStackEqual(stack, false, true)) return 4 + i;
+        }
+        return -1;
+    }
+
+    /** 把全部未部署的空闲机器安全导出到输出总线（{@link #addOutputAtomic} 成功才扣库存）。 */
+    public int exportIdleMachines() {
+        int exported = 0;
+        for (int tier = 1; tier <= 4; tier++) {
+            exported += exportIdleMachine(true, tier, true);
+            exported += exportIdleMachine(false, tier, true);
+        }
+        return exported;
+    }
+
+    /** 导出指定类型与等级的空闲机器（1 台或全部空闲），输出总线满时立即停手不吞物品。 */
+    public int exportIdleMachine(boolean isMiner, int tier, boolean all) {
+        IGregTechTileEntity base = getBaseMetaTileEntity();
+        if (base == null || !base.isServerSide()) return 0;
+        int idx = SpaceCenterMachine.clamp(tier, 1, 4) - 1;
+        int available = availableCount(isMiner, tier);
+        if (available <= 0) return 0;
+
+        ItemStack template = (isMiner ? MINER_ITEMS[idx] : DRILLER_ITEMS[idx]).get(1);
+        if (template == null) return 0;
+
+        int target = all ? available : 1;
+        int exported = 0;
+        for (int i = 0; i < target; i++) {
+            ItemStack copy = template.copy();
+            if (!addOutputAtomic(copy)) break;
+            if (isMiner) storedMiners[idx]--;
+            else storedDrillers[idx]--;
+            exported++;
+        }
+        if (exported > 0) markDirty();
+        return exported;
+    }
+
+    /** 拆除控制器时把内部仓库里的全部实体机器掉落在世界中。 */
+    @Override
+    public void onBlockDestroyed() {
+        super.onBlockDestroyed();
+        IGregTechTileEntity base = getBaseMetaTileEntity();
+        if (base == null || !base.isServerSide()) return;
+        World world = base.getWorld();
+        if (world == null) return;
+        for (int i = 0; i < 4; i++) {
+            dropStoredStack(world, base, MINER_ITEMS[i], storedMiners[i]);
+            storedMiners[i] = 0;
+            dropStoredStack(world, base, DRILLER_ITEMS[i], storedDrillers[i]);
+            storedDrillers[i] = 0;
+        }
+        planetConfigs.clear();
+        machines.clear();
+    }
+
+    private static void dropStoredStack(World world, IGregTechTileEntity base, ItemList template, int count) {
+        if (count <= 0) return;
+        ItemStack baseStack = template.get(1);
+        if (baseStack == null) return;
+        int maxStack = Math.max(1, baseStack.getMaxStackSize());
+        int remaining = count;
+        while (remaining > 0) {
+            int batch = Math.min(remaining, maxStack);
+            ItemStack drop = GTUtility.copyAmount(batch, baseStack);
+            EntityItem entity = new EntityItem(
+                world,
+                base.getXCoord() + 0.5D,
+                base.getYCoord() + 0.5D,
+                base.getZCoord() + 0.5D,
+                drop);
+            entity.delayBeforeCanPickup = 10;
+            world.spawnEntityInWorld(entity);
+            remaining -= batch;
+        }
+    }
 
     /** 配置读取（GUI 用）。 */
     public PlanetConfig configFor(String dimName, boolean create) {
@@ -317,8 +403,9 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         return config;
     }
 
-    /** 按配置重建虚拟机列表；同（类型/等级/星球）的旧机器保留运行状态。 */
+    /** 按配置重建虚拟机列表；同（类型/等级/星球）的旧机器保留运行状态，新矿机分到全新不重叠扇区。 */
     public void reconcileMachines() {
+        clampConfigsToStored();
         Map<String, List<SpaceCenterMachine>> pool = new HashMap<>();
         for (SpaceCenterMachine machine : machines) {
             pool.computeIfAbsent(machineKey(machine.type(), machine.tier, machine.planet), k -> new ArrayList<>())
@@ -341,15 +428,47 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         machines.addAll(next);
     }
 
+    private void clampConfigsToStored() {
+        for (int tierIdx = 0; tierIdx < 4; tierIdx++) {
+            int capMiner = storedMiners[tierIdx];
+            int capDriller = storedDrillers[tierIdx];
+            int usedMiner = 0;
+            int usedDriller = 0;
+            for (PlanetRegistry.PlanetInfo planet : PlanetRegistry.planets()) {
+                PlanetConfig config = planetConfigs.get(planet.dimName);
+                if (config == null) continue;
+                int m = Math.max(0, Math.min(config.miners[tierIdx], capMiner - usedMiner));
+                config.miners[tierIdx] = m;
+                usedMiner += m;
+
+                int d = Math.max(0, Math.min(config.drillers[tierIdx], capDriller - usedDriller));
+                config.drillers[tierIdx] = d;
+                usedDriller += d;
+            }
+        }
+    }
+
     private SpaceCenterMachine popOrCreate(Map<String, List<SpaceCenterMachine>> pool, SpaceCenterMachine.Type type,
         int tier, String planet) {
         List<SpaceCenterMachine> bucket = pool.get(machineKey(type, tier, planet));
         if (bucket != null && !bucket.isEmpty()) return bucket.remove(0);
-        return SpaceCenterMachine.create(type, tier, planet);
+        if (type == SpaceCenterMachine.Type.MINER) {
+            return new SpaceCenterMiner(tier, planet, allocateNextSector(planet));
+        }
+        return new SpaceCenterDriller(tier, planet);
     }
 
     private static String machineKey(SpaceCenterMachine.Type type, int tier, String planet) {
         return type.ordinal() + "/" + tier + "/" + planet;
+    }
+
+    @Override
+    public int allocateNextSector(String planet) {
+        if (planet == null) return 0;
+        Integer next = planetNextSector.get(planet);
+        int assigned = next == null ? 0 : next;
+        planetNextSector.put(planet, assigned + 1);
+        return assigned;
     }
 
     /** 火箭等级（未放/非火箭 = -1）。 */
@@ -357,41 +476,26 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         return GcCompat.rocketTierOf(getControllerSlot());
     }
 
-    /** 该星球上的虚拟机现在能不能推进：在星球表里、火箭等级够、种子已勘查。 */
     private boolean isRunnable(SpaceCenterMachine machine, int rocketTier) {
         return canOperate(PlanetRegistry.byName(machine.planet), rocketTier);
     }
 
-    /**
-     * GUI 状态色用：给定火箭等级下这颗星球是否可以开工。
-     * 没放火箭（rocketTier ≤ 0）一律 false。
-     */
+    /** GUI 状态判定：给定火箭等级下这颗星球是否可以开工。 */
     public boolean canOperate(PlanetRegistry.PlanetInfo info, int rocketTier) {
         return info != null && rocketTier > 0 && info.tierRequirement <= rocketTier && planetSeed(info) != null;
     }
 
-    /** 该星球是否勘查过（维度加载过、种子有记录）。 */
-    public boolean isSurveyed(PlanetRegistry.PlanetInfo info) {
-        return info != null && planetSeed(info) != null;
-    }
-
-    /** 星球 seed（未勘查 = null）。 */
+    /** 星球 seed（优先已加载/缓存维度，回落主世界种子）。 */
     private Long planetSeed(PlanetRegistry.PlanetInfo info) {
         return PlanetSeeds.seedOf(info.dimensionId);
     }
 
-    /** GUI 里存的所选油田流体注册名（未选 = null；不校验是否仍在星球的流体表里）。 */
+    /** GUI 里存的所选油田流体注册名（未选 = null）。 */
     public String selectedFluidKey(String dimName) {
         PlanetConfig config = configFor(dimName, false);
         return config == null ? null : config.fluidKey;
     }
 
-    /**
-     * 钻机在该星球实际要抽的流体：GUI 选中的那一个；没选、或选中的流体已经不在该星球的
-     * 油田表里（配置改过）时，退回权重最大的那一个。
-     *
-     * @return 流体注册名；星球没有油田或已不在星球表里时 null
-     */
     @Override
     public String drillingFluid(String planet) {
         PlanetRegistry.PlanetInfo info = PlanetRegistry.byName(planet);
@@ -402,7 +506,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
                 if (fluid.Registry.equals(selected)) return selected;
             }
         }
-        // fluids 已按权重降序排好
         return info.fluids.get(0).Registry;
     }
 
@@ -419,11 +522,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         return toOreChunk(VirtualVeinSim.simulateChunk(planet, seed, info.dimensionId, era, chunkX, chunkZ));
     }
 
-    /**
-     * 把模拟结果摊成状态机消费的列表：先矿脉、后小矿，各自按材料 id（再按内部名）升序。
-     * 顺序必须是确定的——HashMap 的迭代顺序在两次启动之间并不保证一样，而读档恢复靠
-     * 「整块重建 + 跳过已挖数量」，顺序一变跳过的就不是同一批矿。
-     */
     private static OreChunk toOreChunk(VirtualVeinSim.ChunkOre ore) {
         List<OreChunk.Entry> entries = new ArrayList<>();
         addEntries(entries, ore.veinBlocks, false);
@@ -447,14 +545,16 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     }
 
     @Override
-    public int oilUpperBound(String planet, String fluidKey, int chunkX, int chunkZ) {
+    public int oilFluidUpperBound(String planet, String fluidKey) {
         PlanetRegistry.PlanetInfo info = PlanetRegistry.byName(planet);
-        if (info == null || fluidKey == null) return -1;
-        Long seed = planetSeed(info);
-        if (seed == null) return -1;
-        VirtualOilField.PristineField field = VirtualOilField.pristine(info.dimensionId, seed, chunkX, chunkZ);
-        if (field == null || field.fluid == null || !fluidKey.equals(field.fluid.Registry)) return 0;
-        return field.upperBoundPerCycle();
+        if (info == null) return -1;
+        if (fluidKey == null) return 0;
+        for (GTUOFluid fluid : info.fluids) {
+            if (fluidKey.equals(fluid.Registry)) {
+                return VirtualOilField.upperBoundPerChunkPerCycle(fluid);
+            }
+        }
+        return 0;
     }
 
     @Override
@@ -477,7 +577,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     public boolean consumeDrillingFluid() {
         if (gregtech.api.enums.ItemList.sDrillingFluid == null) return false;
         FluidStack fluid = new FluidStack(gregtech.api.enums.ItemList.sDrillingFluid, DRILLING_FLUID_PER_ORE);
-        // 先 simulate 再实扣：GT 的流体扣取会跨多个输入仓凑量，不能只看第一个仓
         if (!depleteInput(fluid, true)) return false;
         return depleteInput(fluid, false);
     }
@@ -485,26 +584,21 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     @Override
     public void emitOre(OreChunk.Entry ore) {
         if (ore == null || ore.material == null) return;
-        // 不限定 GT 自家材料：BartWorks / GT++ 的材料走 IOreMaterial 自己的取物口径，
-        // 否则这些矿脉挖到了却什么都不产出
         ItemStack oreStack = ore.material.getPart(OrePrefixes.ore, 1);
         if (oreStack == null) return;
-        // 精准采集 → 打粉机配方 → 粉碎矿
         GTRecipe recipe = RecipeMaps.maceratorRecipes.findRecipeQuery()
             .caching(true)
             .items(oreStack)
-            .voltage(32)
+            .voltage(Long.MAX_VALUE)
             .find();
         if (recipe == null) {
             itemBuffer.add(oreStack.copy());
             return;
         }
         for (int i = 0; i < recipe.mOutputs.length; i++) {
-            // 概率没 Roll 中的副产物就是不产出，而不是「保底给 1 个」
             int chance = recipe.getOutputChance(i);
             if (chance < 10000 && machineRandom.nextInt(10000) >= chance) continue;
             ItemStack out = recipe.mOutputs[i].copy();
-            // 小矿不套 1~4 倍率
             if (!ore.small) out.stackSize *= 1 + machineRandom.nextInt(4);
             if (out.stackSize > 0) itemBuffer.add(out);
         }
@@ -519,7 +613,7 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         fluidBuffer.put(registry, (current == null ? 0 : current) + amount);
     }
 
-    /** 把缓冲推到输出总线/输出仓（批次结束或手动按钮时调用）。塞不进去的部分按 GT 多方块惯例丢弃。 */
+    /** 把缓冲推到输出总线/输出仓（批次结束或手动按钮时调用）。 */
     public void flushBuffers() {
         for (ItemStack stack : itemBuffer) {
             addOutputPartial(stack);
@@ -535,7 +629,7 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     }
 
     // ------------------------------------------------------------------
-    // 主循环
+    // 主循环（不可超频，总功耗 = 全部可运行虚拟机相加）
     // ------------------------------------------------------------------
 
     @Override
@@ -558,7 +652,11 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         updateHoloPlanet(runnable);
         if (runnable.isEmpty()) return SimpleCheckRecipeResult.ofFailure("futa_sc_no_machine");
 
-        // 润滑油：每台每秒 1000mB（本批次正好 1 秒）；正停着等料的机器不收
+        if (totalEu > getMaxInputEu()) {
+            return CheckRecipeResultRegistry.insufficientPower(totalEu);
+        }
+
+        // 润滑油：每台每秒 1000mB（正停着等料的机器不扣润滑油）
         int lubricantMachines = 0;
         for (SpaceCenterMachine machine : runnable) {
             if (machine.pauseReason == null) lubricantMachines++;
@@ -572,7 +670,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
             depleteInput(lubricant, false);
         }
 
-        // 新批次清一遍软暂停（缺料的会再次置位；「区域采完」是硬停，保留）
         for (SpaceCenterMachine machine : runnable) {
             if (machine.pauseReason != null && !SpaceCenterMachine.PAUSE_AREA_EXHAUSTED.equals(machine.pauseReason)) {
                 machine.pauseReason = null;
@@ -591,7 +688,7 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
 
     /**
      * 全息投影轮播当前有可运行虚拟机的星球，每 {@value #HOLO_SWITCH_BATCHES} 个批次换一颗。
-     * 只同步图标槽位（7 位 custom data），客户端不需要星球名也不需要星球表。
+     * 编码：0 = 不显示，1..126 = DimensionHelper 下标 + 1，127 = 线框兜底。
      */
     private void updateHoloPlanet(List<SpaceCenterMachine> runnable) {
         TreeSet<String> planets = new TreeSet<>();
@@ -602,7 +699,13 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         if (!planets.isEmpty()) {
             holoBatch++;
             String shown = (String) planets.toArray()[Math.floorMod(holoBatch / HOLO_SWITCH_BATCHES, planets.size())];
-            packet = (byte) (1 + PlanetRegistry.iconSlotOf(shown));
+            PlanetRegistry.PlanetInfo info = PlanetRegistry.byName(shown);
+            int idx = info == null ? -1 : info.dimHelperIndex;
+            if (idx >= 0 && idx < HOLO_FALLBACK_SLOT) {
+                packet = (byte) (1 + idx);
+            } else {
+                packet = (byte) (1 + HOLO_FALLBACK_SLOT);
+            }
         }
         setHoloPacket(packet);
     }
@@ -614,35 +717,31 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         if (base != null) base.sendBlockEvent(GregTechTileClientEvents.CHANGE_CUSTOM_DATA, packet);
     }
 
-    /** 服务端：随描述包发给客户端的一小段展示数据（这里是全息图标包）。 */
     @Override
     public byte getUpdateData() {
         return holoPacket;
     }
 
-    /** 客户端：收到 {@link #getUpdateData()} / 块事件传来的全息图标包。 */
     @Override
     public void onValueUpdate(byte aValue) {
         int packet = aValue & 0x7F;
-        clientHoloIconSlot = (byte) (packet == 0 ? -1 : packet - 1);
+        clientHoloIndex = packet == 0 ? -1 : packet - 1;
     }
 
-    /** 客户端特效用：全息投影要显示的星球图标槽位；-1 = 不显示。 */
-    public byte clientHoloIconSlot() {
-        return clientHoloIconSlot;
+    /** 客户端特效用：DimensionHelper 下标；-1 = 不显示；{@link #HOLO_FALLBACK_SLOT} = 线框兜底。 */
+    public int clientHoloIndex() {
+        return clientHoloIndex;
     }
 
     @Override
     public void onFirstTick(IGregTechTileEntity aBaseMetaTileEntity) {
         super.onFirstTick(aBaseMetaTileEntity);
-        // 虚拟机列表是服务端状态：客户端那边 machines 本来就是空的， reconcile 还会顺手去碰星球表
         if (aBaseMetaTileEntity.isServerSide()) reconcileMachines();
     }
 
     @Override
     public void onPostTick(IGregTechTileEntity aBaseMetaTileEntity, long aTick) {
         super.onPostTick(aBaseMetaTileEntity, aTick);
-        // 机器停下之后 checkProcessing 不再被调用，全息投影要在这里收掉
         if (holoPacket != 0 && !aBaseMetaTileEntity.isActive()) setHoloPacket((byte) 0);
     }
 
@@ -670,7 +769,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
         return aSlot == 1;
     }
 
-    // 终端区被本机器自己的三页界面占满：GT 默认塞在右下角的关机原因 / 维护图标 / Logo 会压在页面上
     @Override
     public boolean supportsTerminalRightCornerColumn() {
         return false;
@@ -682,21 +780,31 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     }
 
     // ------------------------------------------------------------------
-    // 贴图 / 音效 / 提示
+    // 贴图（GT 原生铱锇机械方块 + 原版矿机正面覆盖）/ 音效 / 提示
     // ------------------------------------------------------------------
 
     @Override
     public ITexture[] getTexture(IGregTechTileEntity baseMetaTileEntity, ForgeDirection side, ForgeDirection facing,
         int colorIndex, boolean active, boolean redstoneLevel) {
-        ITexture casing = TextureFactory.of(CASING_ICON);
+        ITexture casing = getCasingTextureForId(Casings.MiningOsmiridiumCasing.textureId);
         if (side == facing) {
-            IIconContainer overlay = active ? FRONT_OVERLAY_ACTIVE : FRONT_OVERLAY;
+            if (active) {
+                return new ITexture[] { casing, TextureFactory.builder()
+                    .addIcon(OVERLAY_FRONT_ORE_DRILL_ACTIVE)
+                    .extFacing()
+                    .build(),
+                    TextureFactory.builder()
+                        .addIcon(OVERLAY_FRONT_ORE_DRILL_ACTIVE_GLOW)
+                        .extFacing()
+                        .glow()
+                        .build() };
+            }
             return new ITexture[] { casing, TextureFactory.builder()
-                .addIcon(overlay)
+                .addIcon(OVERLAY_FRONT_ORE_DRILL)
                 .extFacing()
                 .build(),
                 TextureFactory.builder()
-                    .addIcon(overlay)
+                    .addIcon(OVERLAY_FRONT_ORE_DRILL_GLOW)
                     .extFacing()
                     .glow()
                     .build() };
@@ -711,24 +819,42 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
 
     @Override
     protected MultiblockTooltipBuilder createTooltip() {
-        String truss = StatCollector.translateToLocal("futa_gtnh.space_center.tt.truss");
-        String holo = StatCollector.translateToLocal("futa_gtnh.space_center.tt.holo");
-        String antenna = StatCollector.translateToLocal("futa_gtnh.space_center.tt.antenna");
-        String centerColumn = StatCollector.translateToLocal("futa_gtnh.space_center.tt.center_column");
-        String topCenter = StatCollector.translateToLocal("futa_gtnh.space_center.tt.top_center");
-        String baseEdge = StatCollector.translateToLocal("futa_gtnh.space_center.tt.base_edge");
         String front = StatCollector.translateToLocal("futa_gtnh.space_center.tt.front");
+        String baseEdge = StatCollector.translateToLocal("futa_gtnh.space_center.tt.base_edge");
+        String frameName = StatCollector.translateToLocal("futa_gtnh.space_center.tt.frame");
         MultiblockTooltipBuilder tt = new MultiblockTooltipBuilder();
         tt.addMachineType(StatCollector.translateToLocal("futa_gtnh.space_center.machine_type"))
             .addInfo(StatCollector.translateToLocal("futa_gtnh.space_center.desc.0"))
             .addInfo(StatCollector.translateToLocal("futa_gtnh.space_center.desc.1"))
             .addInfo(StatCollector.translateToLocal("futa_gtnh.space_center.desc.2"))
             .addSeparator()
-            .beginStructureBlock(7, 2, 7, false)
+            .beginStructureBlock(
+                SpaceCenterStructure.WIDTH,
+                SpaceCenterStructure.HEIGHT,
+                SpaceCenterStructure.WIDTH,
+                false)
             .addController(front)
-            .addCasingInfoMin(truss, SpaceCenterStructure.TRUSS_MIN, false)
-            .addOtherStructurePart(holo, centerColumn)
-            .addOtherStructurePart(antenna, topCenter)
+            .addCasingInfoMin(
+                Casings.MiningOsmiridiumCasing.getLocalizedName(),
+                SpaceCenterStructure.MINING_CASING_MIN,
+                false)
+            .addCasingInfoExactly(
+                Casings.ComputerCasing.getLocalizedName(),
+                SpaceCenterStructure.COMPUTER_CASING_COUNT,
+                false)
+            .addCasingInfoExactly(
+                Casings.AdvancedComputerCasing.getLocalizedName(),
+                SpaceCenterStructure.ADV_COMPUTER_COUNT,
+                false)
+            .addCasingInfoExactly(
+                Casings.SuperconductingCoilBlock.getLocalizedName(),
+                SpaceCenterStructure.COIL_COUNT,
+                false)
+            .addCasingInfoExactly(
+                Casings.BorosilicateGlassAny.getLocalizedName(),
+                SpaceCenterStructure.GLASS_COUNT,
+                false)
+            .addCasingInfoExactly(frameName, SpaceCenterStructure.FRAME_COUNT, false)
             .addInputBus(baseEdge, 1)
             .addInputHatch(baseEdge, 1)
             .addOutputBus(baseEdge, 1)
@@ -746,7 +872,18 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     @Override
     public void saveNBTData(NBTTagCompound aNBT) {
         super.saveNBTData(aNBT);
-        aNBT.setInteger("height", height);
+        aNBT.setIntArray("storedMiners", storedMiners);
+        aNBT.setIntArray("storedDrillers", storedDrillers);
+
+        NBTTagList sectorList = new NBTTagList();
+        for (Map.Entry<String, Integer> entry : planetNextSector.entrySet()) {
+            NBTTagCompound tag = new NBTTagCompound();
+            tag.setString("planet", entry.getKey());
+            tag.setInteger("sector", entry.getValue());
+            sectorList.appendTag(tag);
+        }
+        aNBT.setTag("planetNextSector", sectorList);
+
         NBTTagList configList = new NBTTagList();
         for (Map.Entry<String, PlanetConfig> entry : planetConfigs.entrySet()) {
             NBTTagCompound tag = new NBTTagCompound();
@@ -758,6 +895,7 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
             configList.appendTag(tag);
         }
         aNBT.setTag("planetConfigs", configList);
+
         NBTTagList machineList = new NBTTagList();
         for (SpaceCenterMachine machine : machines) {
             NBTTagCompound tag = new NBTTagCompound();
@@ -775,8 +913,6 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
     @Override
     public void loadNBTData(NBTTagCompound aNBT) {
         super.loadNBTData(aNBT);
-        // 钳到当前配置允许的范围：改过配置或 NBT 被改坏的存档不能把这里撑爆
-        height = SpaceCenterMachine.clamp(aNBT.getInteger("height"), minHeight(), maxHeight());
         planetConfigs.clear();
         NBTTagList configList = aNBT.getTagList("planetConfigs", 10);
         for (int i = 0; i < configList.tagCount(); i++) {
@@ -789,20 +925,49 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
             config.fluidKey = tag.hasKey("fluid") ? tag.getString("fluid") : null;
             planetConfigs.put(tag.getString("planet"), config);
         }
+
+        if (aNBT.hasKey("storedMiners")) {
+            int[] sm = aNBT.getIntArray("storedMiners");
+            int[] sd = aNBT.getIntArray("storedDrillers");
+            for (int t = 0; t < 4; t++) {
+                storedMiners[t] = t < sm.length ? Math.max(0, sm[t]) : 0;
+                storedDrillers[t] = t < sd.length ? Math.max(0, sd[t]) : 0;
+            }
+        } else {
+            // 兼容 2.1.x 旧存档：把此前已部署的台数折算为内部库存
+            for (int t = 0; t < 4; t++) {
+                storedMiners[t] = deployedCount(true, t + 1);
+                storedDrillers[t] = deployedCount(false, t + 1);
+            }
+        }
+
+        planetNextSector.clear();
+        NBTTagList sectorList = aNBT.getTagList("planetNextSector", 10);
+        for (int i = 0; i < sectorList.tagCount(); i++) {
+            NBTTagCompound tag = sectorList.getCompoundTagAt(i);
+            planetNextSector.put(tag.getString("planet"), Math.max(0, tag.getInteger("sector")));
+        }
+
         machines.clear();
         NBTTagList machineList = aNBT.getTagList("machines", 10);
         for (int i = 0; i < machineList.tagCount(); i++) {
             NBTTagCompound tag = machineList.getCompoundTagAt(i);
             SpaceCenterMachine.Type type = tag.getInteger("type") == 1 ? SpaceCenterMachine.Type.DRILLER
                 : SpaceCenterMachine.Type.MINER;
-            // 等级只有 1..4：越界的话下面按等级查表直接 ArrayIndexOutOfBounds，整台机器跟着炸
             SpaceCenterMachine machine = SpaceCenterMachine
                 .create(type, SpaceCenterMachine.clamp(tag.getInteger("tier"), 1, 4), tag.getString("planet"));
             machine.progress = Math.max(0, tag.getInteger("progress"));
             machine.pauseReason = tag.hasKey("pause") ? tag.getString("pause") : null;
             machine.load(tag);
             machines.add(machine);
+            if (machine instanceof SpaceCenterMiner miner) {
+                Integer cur = planetNextSector.get(miner.planet);
+                if (cur == null || cur <= miner.sector) {
+                    planetNextSector.put(miner.planet, miner.sector + 1);
+                }
+            }
         }
+        clampConfigsToStored();
     }
 
     // ------------------------------------------------------------------
@@ -811,9 +976,5 @@ public class MTESpaceMiningCenter extends MTEEnhancedMultiBlockBase<MTESpaceMini
 
     public List<SpaceCenterMachine> machines() {
         return machines;
-    }
-
-    public int structureHeight() {
-        return height;
     }
 }

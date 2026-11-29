@@ -1,8 +1,10 @@
 package com.futa_gtnh.spacecenter;
 
+import static gregtech.api.recipe.RecipeMaps.assemblerRecipes;
+
 import net.minecraft.block.Block;
 import net.minecraft.item.ItemStack;
-import net.minecraftforge.oredict.OreDictionary;
+import net.minecraftforge.fluids.FluidStack;
 
 import com.futa_gtnh.Config;
 import com.futa_gtnh.FutaGtnhMod;
@@ -11,12 +13,13 @@ import com.futa_gtnh.block.BlockSpaceCenterPart;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.registry.GameRegistry;
 import gregtech.api.GregTechAPI;
+import gregtech.api.enums.GTValues;
 import gregtech.api.enums.ItemList;
 import gregtech.api.enums.Materials;
 import gregtech.api.enums.OrePrefixes;
-import gregtech.api.util.GTModHandler;
+import gregtech.api.enums.TierEU;
 
-/** 注册深空采矿指挥中心：结构方块 + 控制器 MTE + 星球种子捕获事件 + 配方。 */
+/** 注册深空采矿指挥中心：兼容保留旧结构方块 ID + 控制器 MTE + 星球种子捕获 + UV 组装机配方。 */
 public final class SpaceCenterRegistration {
 
     /** Galacticraft 的 modid。 */
@@ -31,11 +34,7 @@ public final class SpaceCenterRegistration {
      * Galacticraft 是否在场。整个功能组唯一的门。
      *
      * <p>
-     * <b>这个门必须放在不引用任何 {@code micdoodle8.*} 类型的类里。</b>JVM 链接 {@link GcCompat}
-     * 时就会校验它的全部方法，而 {@code listReachableBodies} 把 {@code Planet} 传给形参为
-     * {@code CelestialBody} 的方法，校验器为了判子类关系会立刻加载这两个类——GC 缺席时连
-     * {@code GcCompat.isAvailable()} 自己都会抛 {@code NoClassDefFoundError}（实测），根本走不到
-     * 「跳过」。所以先在这里用 modid 判断，确认在场之后才允许碰 {@link GcCompat}。
+     * <b>这个门必须放在不引用任何 {@code micdoodle8.*} 类型的类里。</b>
      */
     public static boolean isGalacticraftPresent() {
         return Loader.isModLoaded(GC_MOD_ID);
@@ -46,7 +45,10 @@ public final class SpaceCenterRegistration {
         return Config.enableSpaceMiningCenter && isGalacticraftPresent();
     }
 
-    /** preInit：方块注册（必须在 preInit，稳定方块 id）。 */
+    /**
+     * preInit：保留旧版 {@link BlockSpaceCenterPart} 注册以保证既有存档不报缺失方块 ID 警告；
+     * 新结构全由 GTNH 原生方块搭成，不再为其提供合成配方。
+     */
     public static void registerBlocks() {
         if (!isEnabled()) return;
         partBlock = new BlockSpaceCenterPart();
@@ -70,75 +72,46 @@ public final class SpaceCenterRegistration {
             id,
             "futa_gtnh.space_mining_center.uv",
             "Deep Space Mining Command Center");
-        // 星球种子捕获（WorldEvent.Load）
         PlanetSeeds.register();
-        FutaGtnhMod.LOG.info("已注册深空采矿指挥中心（7x7xN 多方块 + 虚拟采矿/钻机）");
+        FutaGtnhMod.LOG.info("已注册深空采矿指挥中心（7x7x8 GT 原生多方块 + 虚拟采矿/钻机）");
     }
 
     public static void addCraftingRecipe() {
-        if (partBlock == null || !Config.enableRecipe) return;
-        for (String ore : new String[] { "plateIridium", "plateTungstenSteel", "plateSteel", "blockGlass", "enderpearl",
-            "stickTungstenSteel" }) {
-            warnIfMissingOre(ore);
-        }
+        if (controller == null || !Config.enableRecipe) return;
 
-        // 控制器（UV 级）：UV 机器外壳 + 电路 + 铱板 + 天线 + 全息核心。
-        //
-        // 电路照 GT 自家 UV 机器配方的写法取「低一档」的 ZPM 电路，并且直接用 OrePrefixes 取物品：
-        // 这个版本的 GT 没有 "circuitUV" 这个矿辞（启动告警实测为空），照字面写只会得到一条
-        // 永远合不出来的配方。
-        // OrePrefixes.get 的返回类型就是 Object：有对应物品给 ItemStack，没有就给矿辞名，配方数组原样收
-        Object circuit = OrePrefixes.circuit.get(Materials.ZPM);
         ItemStack hull = ItemList.Hull_UV.get(1);
-        if (controller != null) {
-            if (circuit == null || hull == null) {
-                FutaGtnhMod.LOG.warn("深空采矿指挥中心：取不到 UV 机器外壳或 ZPM 级电路，控制器配方未注册");
-            } else {
-                GTModHandler.addCraftingRecipe(
-                    controller.getStackForm(1),
-                    new Object[] { "PHP", "CKA", "IUI", 'P', "plateIridium", 'H', hull, 'C', circuit, 'K',
-                        new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_HOLO_CORE), 'A',
-                        new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_ANTENNA), 'I', "plateTungstenSteel", 'U',
-                        circuit });
-            }
+        ItemStack oreDrill = ItemList.OreDrill4.get(1);
+        ItemStack oilDrill = ItemList.OilDrill4.get(1);
+        ItemStack emitter = ItemList.Emitter_UV.get(4);
+        ItemStack sensor = ItemList.Sensor_UV.get(4);
+        ItemStack fieldGen = ItemList.Field_Generator_UV.get(2);
+        ItemStack casing = ItemList.Casing_MiningOsmiridium.get(8);
+        Object circuit = OrePrefixes.circuit.get(Materials.UV);
+        FluidStack solder = Materials.SolderingAlloy.getMolten(144 * 16);
+
+        if (hull == null || oreDrill == null
+            || oilDrill == null
+            || emitter == null
+            || sensor == null
+            || fieldGen == null
+            || casing == null
+            || circuit == null
+            || solder == null) {
+            FutaGtnhMod.LOG.warn("深空采矿指挥中心：缺少 UV 级材料或组装机原料，控制器配方未注册");
+            return;
         }
 
-        // 采掘桁架：钢 + 钨钢
-        GTModHandler.addCraftingRecipe(
-            new ItemStack(partBlock, 4, BlockSpaceCenterPart.META_TRUSS),
-            new Object[] { "STS", "T T", "STS", 'S', "plateSteel", 'T', "plateTungstenSteel" });
-
-        // 全息投影核心：末影珍珠 + 蓝宝石玻璃 + 桁架
-        GTModHandler.addCraftingRecipe(
-            new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_HOLO_CORE),
-            new Object[] { "GEG", "ECE", "GEG", 'G', "blockGlass", 'E', "enderpearl", 'C',
-                new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_TRUSS) });
-
-        // 信号天线阵列：钨钢杆 + 桁架
-        GTModHandler.addCraftingRecipe(
-            new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_ANTENNA),
-            new Object[] { " R ", " R ", "RCR", 'R', "stickTungstenSteel", 'C',
-                new ItemStack(partBlock, 1, BlockSpaceCenterPart.META_TRUSS) });
+        GTValues.RA.stdBuilder()
+            .itemInputs(hull, oreDrill, oilDrill, emitter, sensor, fieldGen, new Object[] { circuit, 4 }, casing)
+            .itemOutputs(controller.getStackForm(1))
+            .fluidInputs(solder)
+            .duration(30 * 20)
+            .eut(TierEU.RECIPE_UV)
+            .addTo(assemblerRecipes);
     }
 
-    /**
-     * 配方引用的矿辞名若在当前整合包里没人注册，配方不会报错、只会永远合不出来。
-     * 启动时点名报出来，免得要到玩家合成时才发现。
-     */
-    private static void warnIfMissingOre(String oreName) {
-        if (OreDictionary.getOres(oreName)
-            .isEmpty()) {
-            FutaGtnhMod.LOG.warn("深空采矿指挥中心：矿辞 {} 为空，引用它的合成配方当前不可用", oreName);
-        }
-    }
-
-    /** @return 结构方块；未启用时 null。 */
+    /** @return 兼容保留的旧结构方块；未启用时 null。 */
     public static Block partBlockOrNull() {
-        return partBlock;
-    }
-
-    static BlockSpaceCenterPart partBlock() {
-        if (partBlock == null) throw new IllegalStateException("space center part block not registered");
         return partBlock;
     }
 }
