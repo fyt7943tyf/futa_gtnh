@@ -7,6 +7,7 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -16,7 +17,9 @@ import appeng.api.config.PowerMultiplier;
 import appeng.api.networking.energy.IEnergySource;
 import appeng.api.networking.security.BaseActionSource;
 import appeng.api.storage.IMEMonitor;
+import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
+import appeng.api.storage.data.IAEStack;
 import appeng.api.storage.data.IItemList;
 import cpw.mods.fml.common.registry.GameRegistry;
 
@@ -120,10 +123,21 @@ public final class StockingBusGuard {
      * A view of the network that records every item taken out with a real ({@code MODULATE}) extraction and otherwise
      * forwards untouched. A dynamic proxy keeps it independent of the AE2 interface's exact method set.
      */
-    @SuppressWarnings("unchecked")
     public static IMEMonitor<IAEItemStack> recordingMonitor(final IMEMonitor<IAEItemStack> real,
         final List<IAEItemStack> taken) {
-        return (IMEMonitor<IAEItemStack>) Proxy.newProxyInstance(
+        return recordingMonitorProxy(real, taken);
+    }
+
+    /** 流体存储输入仓专用的录制代理，记录所有 {@code MODULATE} 真实抽取的流体以便短抽停机时回滚。 */
+    public static IMEMonitor<IAEFluidStack> recordingFluidMonitor(final IMEMonitor<IAEFluidStack> real,
+        final List<IAEFluidStack> taken) {
+        return recordingMonitorProxy(real, taken);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends IAEStack<T>> IMEMonitor<T> recordingMonitorProxy(final IMEMonitor<T> real,
+        final List<T> taken) {
+        return (IMEMonitor<T>) Proxy.newProxyInstance(
             IMEMonitor.class.getClassLoader(),
             new Class<?>[] { IMEMonitor.class },
             new InvocationHandler() {
@@ -136,12 +150,12 @@ public final class StockingBusGuard {
                     } catch (InvocationTargetException error) {
                         throw error.getCause();
                     }
-                    if (result instanceof IAEItemStack && args != null
+                    if (result instanceof IAEStack && args != null
                         && args.length == 3
                         && args[1] == Actionable.MODULATE
                         && method.getName()
                             .equals("extractItems")) {
-                        taken.add(((IAEItemStack) result).copy());
+                        taken.add(((T) result).copy());
                     }
                     return result;
                 }
@@ -164,6 +178,24 @@ public final class StockingBusGuard {
         return now;
     }
 
+    /** 流体存储输入仓短抽限频汇总日志。 */
+    public static long logFluidShortPull(long lastLogMs, String where, IEnergySource energy, long plannedMb,
+        long pulledMb, int amountPerUnit) {
+        long now = System.currentTimeMillis();
+        if (now - lastLogMs < LOG_INTERVAL_MS) return lastLogMs;
+        double powerNeeded = Math.ceil((double) plannedMb / Math.max(1, amountPerUnit));
+        double powerForPlan = energy == null ? -1
+            : energy.extractAEPower(powerNeeded, Actionable.SIMULATE, PowerMultiplier.CONFIG);
+        LOG.warn(
+            "Stocking hatch short pull at {}: plannedMb={} pulledMb={} powerAvailableForPlanned={} (needs {})",
+            where,
+            plannedMb,
+            pulledMb,
+            powerForPlan,
+            powerNeeded);
+        return now;
+    }
+
     /**
      * One line per slot that was part of a failed pull: what the check was told, what it asked for, what came out and
      * what the network says now. {@code simNow} far above {@code listed} means a source is counted more than once;
@@ -172,28 +204,50 @@ public final class StockingBusGuard {
      */
     public static void logSlot(String where, ItemStack config, int simulatedAtCheck, long consumed, long pulled,
         IMEMonitor<IAEItemStack> network, IAEItemStack kind, BaseActionSource source) {
+        logSlotInternal("bus", where, describe(config), simulatedAtCheck, consumed, pulled, network, kind, source);
+    }
+
+    /** 流体存储输入仓单槽诊断日志，格式与物品总线对齐以便对照排查重复路径或缺料问题。 */
+    public static void logFluidSlot(String where, FluidStack config, int simulatedAtCheck, long consumed, long pulled,
+        IMEMonitor<IAEFluidStack> network, IAEFluidStack kind, BaseActionSource source) {
+        logSlotInternal(
+            "hatch",
+            where,
+            describeFluid(config),
+            simulatedAtCheck,
+            consumed,
+            pulled,
+            network,
+            kind,
+            source);
+    }
+
+    private static <T extends IAEStack<T>> void logSlotInternal(String kindLabel, String where, String targetDesc,
+        int simulatedAtCheck, long consumed, long pulled, IMEMonitor<T> network, T kind, BaseActionSource source) {
         try {
-            IAEItemStack probe = kind.copy();
+            T probe = kind.copy();
             probe.setStackSize(Integer.MAX_VALUE);
-            IAEItemStack simulated = network.extractItems(probe, Actionable.SIMULATE, source);
+            T simulated = network.extractItems(probe, Actionable.SIMULATE, source);
             long simNow = simulated == null ? 0 : simulated.getStackSize();
             long listed = -1;
-            IItemList<IAEItemStack> list = network.getStorageList();
+            IItemList<T> list = network.getStorageList();
             if (list != null) {
-                IAEItemStack entry = list.findPrecise(kind);
+                T entry = list.findPrecise(kind);
                 listed = entry == null ? 0 : entry.getStackSize();
             }
             LOG.warn(
-                "Stocking bus {} slot item={} simulatedAtCheck={} consumed={} pulled={} simulatedNow={} networkListNow={}",
+                "Stocking {} {} slot {}={} simulatedAtCheck={} consumed={} pulled={} simulatedNow={} networkListNow={}",
+                kindLabel,
                 where,
-                describe(config),
+                "bus".equals(kindLabel) ? "item" : "fluid",
+                targetDesc,
                 simulatedAtCheck,
                 consumed,
                 pulled,
                 simNow,
                 listed);
         } catch (RuntimeException error) {
-            LOG.warn("Stocking bus {} slot diagnostics failed: {}", where, error.toString());
+            LOG.warn("Stocking {} {} slot diagnostics failed: {}", kindLabel, where, error.toString());
         }
     }
 
@@ -203,6 +257,12 @@ public final class StockingBusGuard {
         return (id == null ? stack.getUnlocalizedName() : id.toString()) + "@"
             + stack.getItemDamage()
             + (stack.hasTagCompound() ? "+nbt" : "");
+    }
+
+    private static String describeFluid(FluidStack stack) {
+        if (stack == null || stack.getFluid() == null) return "?";
+        return stack.getFluid()
+            .getName() + (stack.tag != null ? "+nbt" : "");
     }
 
     public static void logRefund(String where, int stacks, long items, long leftover, boolean refunded) {
@@ -218,6 +278,23 @@ public final class StockingBusGuard {
                 "Stocking bus at {} lost {} item(s): the shortfall happened outside a recipe check, nothing was refunded",
                 where,
                 items);
+        }
+    }
+
+    /** 流体存储输入仓短抽停机后退回（或未退回）流体的日志。 */
+    public static void logFluidRefund(String where, int stacks, long mb, long leftoverMb, boolean refunded) {
+        if (refunded) {
+            LOG.warn(
+                "Stocking hatch at {} returned {} mB in {} fluid stack(s) to the network after the recipe check aborted ({} mB did not fit)",
+                where,
+                mb,
+                stacks,
+                leftoverMb);
+        } else {
+            LOG.warn(
+                "Stocking hatch at {} lost {} mB: the shortfall happened outside a recipe check, nothing was refunded",
+                where,
+                mb);
         }
     }
 }

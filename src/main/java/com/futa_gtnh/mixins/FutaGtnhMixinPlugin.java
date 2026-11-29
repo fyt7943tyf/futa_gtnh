@@ -185,6 +185,72 @@ public class FutaGtnhMixinPlugin implements IMixinConfigPlugin {
         return false;
     }
 
+    private static Boolean gtswnConnectBudgetAvailable;
+
+    /**
+     * GTSWN 量子节点建连预算上限只依赖 TileEntityNetworkQuantumNode#hasConnectionBudget()Z 本身，
+     * 不受公共 ME 跨版本白名单限制；若上游未来改为配置项移除常量，Mixin 上的 require = 0 会静默失效。
+     */
+    private static boolean gtswnConnectBudgetAvailable() {
+        if (gtswnConnectBudgetAvailable != null) return gtswnConnectBudgetAvailable;
+        if (Launch.classLoader == null) return false;
+        try {
+            ClassNode node = readSkeleton("com/miaokatze/gtswn/common/tile/TileEntityNetworkQuantumNode");
+            if (node == null) return gtswnConnectBudgetAvailable = false;
+            if (hasMinerMeMethod(node, "hasConnectionBudget", "()Z")) {
+                org.apache.logging.log4j.LogManager.getLogger("futa_gtnh")
+                    .info("GTSWN quantum node connect budget mixin enabled");
+                return gtswnConnectBudgetAvailable = true;
+            }
+            return gtswnConnectBudgetAvailable = false;
+        } catch (Exception error) {
+            org.apache.logging.log4j.LogManager.getLogger("futa_gtnh")
+                .warn("Unable to inspect GTSWN QuantumNode connect budget; mixin disabled", error);
+            return gtswnConnectBudgetAvailable = false;
+        }
+    }
+
+    private static Boolean mmGtswnExchangeCoverCompatible;
+
+    private static final String[][] MM_GTSWN_EXCHANGE_REQUIRED_MEMBERS = {
+        { "com/recursive_pineapple/matter_manipulator/common/building/GTAnalysisResult", "migrate", "()V" },
+        { "com/recursive_pineapple/matter_manipulator/common/building/GTAnalysisResult", "clone",
+            "()Lcom/recursive_pineapple/matter_manipulator/common/building/GTAnalysisResult;" },
+        { "com/recursive_pineapple/matter_manipulator/common/building/GTAnalysisResult", "installCover",
+            "(Lcom/recursive_pineapple/matter_manipulator/common/building/BlockAnalyzer$IBlockApplyContext;Lgregtech/api/interfaces/tileentity/IGregTechTileEntity;Lnet/minecraftforge/common/util/ForgeDirection;Lcom/recursive_pineapple/matter_manipulator/common/building/CoverData;)V" },
+        { "com/miaokatze/gtswn/common/covers/GTswn_Cover_EnergyWireless", "configure", "(II)V" },
+        { "com/miaokatze/gtswn/common/covers/GTswnCoverWirelessBase", "registerIntoNodeIndex", "()Z" } };
+
+    private static boolean mmGtswnExchangeCoverCompatible() {
+        if (mmGtswnExchangeCoverCompatible != null) return mmGtswnExchangeCoverCompatible;
+        if (Launch.classLoader == null) return false;
+        try {
+            Map<String, ClassNode> cache = new HashMap<>();
+            for (String[] required : MM_GTSWN_EXCHANGE_REQUIRED_MEMBERS) {
+                ClassNode node = cache.get(required[0]);
+                if (node == null) {
+                    node = readSkeleton(required[0]);
+                    if (node == null) return mmGtswnExchangeCoverCompatible = false;
+                    cache.put(required[0], node);
+                }
+                if (!hasMinerMeMethod(node, required[1], required[2])) {
+                    org.apache.logging.log4j.LogManager.getLogger("futa_gtnh")
+                        .warn(
+                            "MM-GTSWN exchange cover hook skipped because {}#{}{} is missing",
+                            required[0],
+                            required[1],
+                            required[2]);
+                    return mmGtswnExchangeCoverCompatible = false;
+                }
+            }
+            return mmGtswnExchangeCoverCompatible = true;
+        } catch (Exception error) {
+            org.apache.logging.log4j.LogManager.getLogger("futa_gtnh")
+                .warn("Unable to inspect MM/GTSWN exchange cover classes; compatibility hook disabled", error);
+            return mmGtswnExchangeCoverCompatible = false;
+        }
+    }
+
     private static Boolean bioVatNeedsVerticalFix;
 
     /**
@@ -415,10 +481,16 @@ public class FutaGtnhMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if ("com.futa_gtnh.mixins.MixinGtswnQuantumConnectBudget".equals(mixinClassName)) {
+            return gtswnConnectBudgetAvailable();
+        }
         if (mixinClassName.startsWith("com.futa_gtnh.mixins.MixinGtswn")) {
             return Launch.classLoader != null
                 && Launch.classLoader.getResource(targetClassName.replace('.', '/') + ".class") != null
                 && gtswnCompatible();
+        }
+        if ("com.futa_gtnh.mixins.MixinMmGtswnExchangeCover".equals(mixinClassName)) {
+            return mmGtswnExchangeCoverCompatible();
         }
         if ("com.futa_gtnh.mixins.MixinAgricarnation".equals(mixinClassName)) {
             return Launch.classLoader != null && Launch.classLoader
@@ -432,6 +504,7 @@ public class FutaGtnhMixinPlugin implements IMixinConfigPlugin {
         if ("com.futa_gtnh.mixins.MixinProspectingPacket".equals(mixinClassName)) return true;
         if ("com.futa_gtnh.mixins.MixinGTPump".equals(mixinClassName)) return true;
         if ("com.futa_gtnh.mixins.MixinGtStockingBus".equals(mixinClassName)) return true;
+        if ("com.futa_gtnh.mixins.MixinGtStockingHatch".equals(mixinClassName)) return true;
         if ("com.futa_gtnh.mixins.MixinGtMultiBlockRecipeCheck".equals(mixinClassName)) return true;
         if ("com.futa_gtnh.mixins.MixinBioVatVerticalFacing".equals(mixinClassName)) return bioVatNeedsVerticalFix();
         if ("com.futa_gtnh.mixins.MixinMTEOreDrillingPlantBase".equals(mixinClassName))

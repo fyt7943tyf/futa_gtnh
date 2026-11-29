@@ -18,6 +18,9 @@ public class Config {
     public static boolean enableSupplyTracking = true;
     public static boolean enableSupplyTeleport = true;
 
+    /** GTSWN 量子节点单 tick 全局建连预算；<= 2 时退回 GTSWN 原版行为（2 个/tick）。 */
+    public static int gtswnQuantumConnectsPerTick = 32;
+
     // ------------------------------------------------------------------
     // 访问控制
     // ------------------------------------------------------------------
@@ -788,6 +791,14 @@ public class Config {
             Configuration.CATEGORY_GENERAL,
             enableSupplyTeleport,
             "允许从原料追踪页面传送到已记录的设备附近（可跨已加载维度）。只寻找现成安全落点，不开洞；每人间隔至少5秒。");
+
+        gtswnQuantumConnectsPerTick = configuration.getInt(
+            "gtswnQuantumConnectsPerTick",
+            Configuration.CATEGORY_GENERAL,
+            gtswnQuantumConnectsPerTick,
+            2,
+            256,
+            "GTSWN 量子节点每 tick 全局最大建连数（<= 2 时保持 GTSWN 默认行为）。调大可让重启后大量量子节点在 GT 多方块启动检查前完成重连。");
 
         guiSortMode = configuration.getInt(
             "guiSortMode",
